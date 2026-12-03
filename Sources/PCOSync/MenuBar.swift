@@ -70,18 +70,19 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             || ((s["live"] as? [String: Any])?["ok"] as? Bool == false)
 
         let auto = s["mode"] as? String == "auto"
+        // Auto mode just says AUTO; red while it's armed for a service.
+        let label = auto ? " AUTO" : (armed ? " ARM" : " DRY")
         let symbol: String?
-        var text: String
+        let text: String
         if !running {
             symbol = nil; text = ""
         } else if problem {
-            symbol = "exclamationmark.triangle"; text = armed ? " ARM" : ""
+            symbol = "exclamationmark.triangle"; text = armed || auto ? label : ""
         } else if paused {
-            symbol = "pause.circle.fill"; text = armed ? " ARM" : " DRY"
+            symbol = "pause.circle.fill"; text = label
         } else {
-            symbol = nil; text = armed ? " ARM" : " DRY"
+            symbol = nil; text = label
         }
-        if running && auto && !text.isEmpty { text = " AUTO" + text }
         // nil = the Planning Center Services glyph (every state but problem/paused).
         let image: NSImage?
         if let symbol {
@@ -170,13 +171,18 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item("Open Dashboard…", #selector(openDashboardAction), key: "d"))
         menu.addItem(.separator())
 
-        if !running || mode != "dry" { menu.addItem(item("Start Dry-Run", #selector(startDry))) }
-        if !running || mode != "armed" { menu.addItem(item("Arm (Move LIVE)…", #selector(arm))) }
-        if !running || mode != "auto" { menu.addItem(item("Auto-Arm at Service Times…", #selector(autoArm))) }
+        let modes: [(String, String, Selector)] = [("auto", "Auto-Arm at Service Times", #selector(autoArm)),
+                                                   ("dry", "Dry-Run", #selector(startDry)),
+                                                   ("armed", "Arm Now (Move LIVE)…", #selector(arm))]
+        for (m, title, action) in modes {
+            let i = item(title, action)
+            if running && mode == m { i.state = .on }
+            menu.addItem(i)
+        }
         if running { menu.addItem(item("Stop", #selector(stop))) }
         if isRunningState {
+            menu.addItem(.separator())
             menu.addItem(item(paused ? "Resume" : "Pause", #selector(togglePause)))
-            menu.addItem(item("Confirm Big Move", #selector(confirmMove)))
             let svc = NSMenuItem(title: "Service Time", action: nil, keyEquivalent: "")
             let sub = NSMenu()
             sub.addItem(item("Next Service", #selector(nextService)))
@@ -221,7 +227,9 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func openDashboard() { NSWorkspace.shared.open(dashboardURL) }
     @objc func openDashboardAction() { openDashboard() }
 
-    @objc func startDry() { background { $0.start(armed: false) } }
+    // Starting a mode from the menu also makes it the launch mode, so it
+    // sticks after a restart or reboot.
+    @objc func startDry() { background { $0.start(mode: .dryRun, remember: true) } }
 
     @objc func arm() {
         NSApp.activate(ignoringOtherApps: true)
@@ -231,26 +239,16 @@ final class MenuBarController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         a.addButton(withTitle: "Arm")
         a.addButton(withTitle: "Cancel")
         a.alertStyle = .warning
-        if a.runModal() == .alertFirstButtonReturn { background { $0.start(armed: true) } }
+        if a.runModal() == .alertFirstButtonReturn { background { $0.start(mode: .armed, remember: true) } }
     }
 
-    @objc func autoArm() {
-        NSApp.activate(ignoringOtherApps: true)
-        let a = NSAlert()
-        a.messageText = "Auto-arm PCOSync?"
-        a.informativeText = "It stays in dry-run until a service time comes up, then takes LIVE control and moves LIVE to follow ProPresenter. After the last service it gives LIVE control back."
-        a.addButton(withTitle: "Auto-Arm")
-        a.addButton(withTitle: "Cancel")
-        a.alertStyle = .warning
-        if a.runModal() == .alertFirstButtonReturn { background { $0.start(mode: .auto) } }
-    }
+    @objc func autoArm() { background { $0.start(mode: .auto, remember: true) } }
 
     @objc func stop() { background { $0.stop() } }
     @objc func togglePause() {
         let paused = service.snapshot()["paused"] as? Bool ?? false
         command(paused ? "resume" : "pause")
     }
-    @objc func confirmMove() { command("confirm") }
     @objc func nextService() { command("next-service") }
     @objc func prevService() { command("prev-service") }
     @objc func autoService() { command("auto-service") }

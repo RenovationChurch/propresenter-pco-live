@@ -44,12 +44,15 @@ public struct AppSettings: Codable, Equatable {
     /// Superseded by `startMode`; still read from older settings files.
     public var startArmed = false
     /// How to start at launch: "dry", "armed" or "auto" (arm itself around
-    /// service times). nil = from `startArmed`.
-    public var startMode: String?
+    /// service times). Starting a mode from the menu or dashboard saves it here.
+    public var startMode: String? = SyncMode.auto.rawValue
     public var logLevel = "INFO"
+    /// Bumped when a new version changes saved settings (see ConfigStore.migrate).
+    public var settingsVersion = AppSettings.currentVersion
+    public static let currentVersion = 2
 
     public var launchMode: SyncMode {
-        startMode.flatMap(SyncMode.init(rawValue:)) ?? (startArmed ? .armed : .dryRun)
+        startMode.flatMap(SyncMode.init(rawValue:)) ?? (startArmed ? .armed : .auto)
     }
 }
 
@@ -87,7 +90,6 @@ public struct AppConfig: Codable, Equatable {
         if propresenter.host.trimmingCharacters(in: .whitespaces).isEmpty { errs.append("ProPresenter host is empty") }
         if propresenter.pollInterval < 0.1 { errs.append("poll interval must be at least 0.1 s") }
         if propresenter.timeout <= 0 { errs.append("ProPresenter timeout must be positive") }
-        if sync.maxJump < 1 { errs.append("max jump must be at least 1") }
         if sync.debounceSeconds < 0 { errs.append("debounce can't be negative") }
         if !(1024...65535).contains(web.port) { errs.append("web port must be 1024-65535") }
         if web.allowRemote && web.password.count < 6 { errs.append("remote access needs a password of 6+ characters") }
@@ -160,12 +162,31 @@ public final class ConfigStore {
                                                 attributes: [.posixPermissions: 0o700])
         if let data = try? Data(contentsOf: directory.appendingPathComponent("config.json")) {
             _config = try AppConfig.decode(data)
+            let raw = (try? JSONSerialization.jsonObject(with: data)) as? JSONObject
+            let version = (raw?["app"] as? JSONObject)?["settingsVersion"] as? Int ?? 1
+            if version < AppSettings.currentVersion {
+                Self.migrate(&_config, from: version)
+                try? save(_config)
+            }
         } else {
             _config = AppConfig()
         }
         if let data = try? Data(contentsOf: directory.appendingPathComponent("credentials.json")) {
             _credentials = try? JSONDecoder().decode(Credentials.self, from: data)
         }
+    }
+
+    /// Settings written by an older version.
+    static func migrate(_ cfg: inout AppConfig, from version: Int) {
+        if version < 2 {
+            // Auto-arm at service times became the default, and the max-jump
+            // guard went away. Older versions never saved the menu's choice,
+            // so turn auto-arm on for everyone once.
+            cfg.app.startMode = SyncMode.auto.rawValue
+            cfg.app.startArmed = false
+            cfg.app.autoStart = true
+        }
+        cfg.app.settingsVersion = AppSettings.currentVersion
     }
 
     public var config: AppConfig {
@@ -210,10 +231,11 @@ public final class ConfigStore {
         guard fm.createFile(atPath: tmp.path, contents: data, attributes: [.posixPermissions: 0o600]) else {
             throw ConfigError("could not write \(url.path)")
         }
-        if fm.fileExists(atPath: url.path) {
-            _ = try fm.replaceItemAt(url, withItemAt: tmp)
-        } else {
-            try fm.moveItem(at: tmp, to: url)
+        // rename(2) replaces the old file atomically (FileManager's
+        // replaceItemAt fails on Linux when the file exists).
+        if rename(tmp.path, url.path) != 0 {
+            try? fm.removeItem(at: tmp)
+            throw ConfigError("could not write \(url.path) (error \(errno))")
         }
     }
 }

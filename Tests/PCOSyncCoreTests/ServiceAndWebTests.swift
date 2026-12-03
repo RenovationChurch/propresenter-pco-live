@@ -162,8 +162,8 @@ final class ServiceAndWebTests: XCTestCase {
     }
 
     func testStartModeFromOlderSettings() throws {
-        XCTAssertEqual(try AppConfig.decode(Data(#"{"app": {"startArmed": true}}"#.utf8)).app.launchMode, .armed)
-        XCTAssertEqual(try AppConfig.decode(Data(#"{}"#.utf8)).app.launchMode, .dryRun)
+        XCTAssertEqual(try AppConfig.decode(Data(#"{"app": {"startMode": "armed"}}"#.utf8)).app.launchMode, .armed)
+        XCTAssertEqual(try AppConfig.decode(Data(#"{}"#.utf8)).app.launchMode, .auto)
         XCTAssertEqual(try AppConfig.decode(Data(#"{"app": {"startArmed": true, "startMode": "auto"}}"#.utf8)).app.launchMode, .auto)
         var bad = AppConfig()
         bad.app.startMode = "sometimes"
@@ -174,7 +174,6 @@ final class ServiceAndWebTests: XCTestCase {
         let cfg = try AppConfig.decode(Data(#"{"pco": {"serviceTypeId": "42"}}"#.utf8))
         XCTAssertEqual(cfg.pco.serviceTypeId, "42")
         XCTAssertEqual(cfg.pco.plan, "auto")
-        XCTAssertEqual(cfg.sync.maxJump, 3)
         XCTAssertEqual(cfg.sync.serviceLeadMinutes, 20)
         XCTAssertEqual(cfg.sync.autoArmLeadMinutes, 5)
         XCTAssertEqual(cfg.sync.serviceEndItem, "DISMISSAL")
@@ -237,6 +236,84 @@ final class ServiceAndWebTests: XCTestCase {
         XCTAssertEqual(rows[2]["method"] as? String, "ignored")
     }
 
+    func testMappingRuleSavedAndAppliedWithoutRestart() throws {
+        try configure()
+        // "Way Maker" is matched; map "Doxology" to Way Maker by rule instead.
+        let (st, r) = call(req("POST", "/api/mapping/rule", ["pattern": "doxolog*", "target": "Way Maker"]))
+        XCTAssertEqual(st, 200, "\(r)")
+        XCTAssertEqual(store.config.match.aliases["doxolog*"], "Way Maker")
+        world.pp.fire("Doxology")
+        let (_, m) = call(req("GET", "/api/mapping"))
+        let rows = m["rows"] as! [JSONObject]
+        XCTAssertEqual(rows[9]["target"] as? String, "Way Maker")
+        XCTAssertEqual(rows[9]["method"] as? String, "rule")
+        XCTAssertEqual(rows[9]["pattern"] as? String, "doxology")
+        XCTAssertEqual((m["rules"] as? [JSONObject])?.first?["pattern"] as? String, "doxolog*")
+        XCTAssertEqual((m["items"] as? [JSONObject])?.count, 7)
+
+        // Ignoring a name drops a rule for it, and vice versa.
+        XCTAssertEqual(call(req("POST", "/api/mapping/rule", ["pattern": "Doxolog*", "ignore": true])).0, 200)
+        XCTAssertNil(store.config.match.aliases["doxolog*"])
+        XCTAssertTrue(store.config.match.ignore.contains("Doxolog*"))
+        XCTAssertEqual(call(req("POST", "/api/mapping/rule", ["pattern": "doxolog*", "ignore": true, "remove": true])).0, 200)
+        XCTAssertFalse(store.config.match.ignore.contains("Doxolog*"))
+        XCTAssertEqual(call(req("POST", "/api/mapping/rule", ["pattern": "x", "target": ""])).0, 400)
+        XCTAssertEqual(call(req("POST", "/api/mapping/rule", ["positionalFallback": false])).0, 200)
+        XCTAssertFalse(store.config.match.positionalFallback)
+    }
+
+    func testRuleAppliesToRunningEngine() throws {
+        try configure()
+        service.start(mode: .armed)
+        waitFor("running") { service.state == .running }
+        world.lock.lock(); world.pp.fire("Doxology"); world.lock.unlock()
+        waitFor("LIVE on Doxology") {
+            world.lock.lock(); defer { world.lock.unlock() }
+            return world.pco.current()?.1?.title == "Doxology"
+        }
+        XCTAssertEqual(call(req("POST", "/api/mapping/rule", ["pattern": "Doxology", "target": "Sermon"])).0, 200)
+        waitFor("LIVE moved by the new rule") {
+            world.lock.lock(); defer { world.lock.unlock() }
+            return world.pco.current()?.1?.title == "Sermon"
+        }
+        XCTAssertEqual(service.mode, .armed)  // no restart
+    }
+
+    func testSettingsSaveKeepsMappingRules() throws {
+        try configure()
+        _ = call(req("POST", "/api/mapping/rule", ["pattern": "closing*", "target": "HOST CLOSING"]))
+        let (st, r) = call(req("PUT", "/api/config", ["propresenter": ["host": "127.0.0.1", "port": 50001, "timeout": 2, "pollInterval": 0.5]]))
+        XCTAssertEqual(st, 200, "\(r)")
+        XCTAssertEqual(store.config.match.aliases["closing*"], "HOST CLOSING")
+    }
+
+    func testStartingAModeRemembersIt() throws {
+        try configure()
+        XCTAssertEqual(call(req("POST", "/api/start", ["mode": "dry"])).0, 200)
+        XCTAssertEqual(store.config.app.launchMode, .dryRun)
+        XCTAssertEqual(call(req("POST", "/api/start", ["mode": "auto"])).0, 200)
+        let reloaded = try ConfigStore(directory: dir)
+        XCTAssertEqual(reloaded.config.app.launchMode, .auto)
+        XCTAssertTrue(reloaded.config.app.autoStart)
+    }
+
+    func testOlderSettingsMoveToAutoArmOnce() throws {
+        let d = FileManager.default.temporaryDirectory.appendingPathComponent("pcosync-mig-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: d) }
+        try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        let old = #"{"app": {"autoStart": true, "startMode": "dry", "logLevel": "INFO"}, "sync": {"maxJump": 25}, "match": {"aliases": {"Closing": "HOST CLOSING"}}}"#
+        try Data(old.utf8).write(to: d.appendingPathComponent("config.json"))
+        let s1 = try ConfigStore(directory: d)
+        XCTAssertEqual(s1.config.app.launchMode, .auto)
+        XCTAssertEqual(s1.config.app.settingsVersion, AppSettings.currentVersion)
+        XCTAssertEqual(s1.config.match.aliases["Closing"], "HOST CLOSING")
+        // Once migrated, a later choice of dry-run sticks.
+        var c = s1.config
+        c.app.startMode = "dry"
+        try s1.save(c)
+        XCTAssertEqual(try ConfigStore(directory: d).config.app.launchMode, .dryRun)
+    }
+
     func testTestConnectionEndpoint() throws {
         try configure()
         let (_, r) = call(req("GET", "/api/test-connection"))
@@ -285,8 +362,16 @@ final class ServiceAndWebTests: XCTestCase {
         XCTAssertEqual(auto?["open"] as? Bool, false)
         XCTAssertEqual(auto?["nextChange"] as? String, "2026-10-18T12:55:00Z")
 
-        world.lock.lock(); world.pp.fire("Countdown"); world.lock.unlock()
+        // A run-through cue an hour early is left alone at arming...
+        world.lock.lock(); world.pp.fire("Doxology"); world.lock.unlock()
         waitFor("dry_run decision") { (svc.snapshot()["lastDecision"] as? JSONObject)?["action"] as? String == "dry_run" }
+        world.lock.lock(); XCTAssertTrue(world.pco.writes.isEmpty); world.lock.unlock()
+
+        // ...but the countdown, cued in the preroll just before auto-arm, is
+        // caught up as soon as it arms.
+        wall.set(iso("2026-10-18T12:50:00Z"))
+        world.lock.lock(); world.pp.fire("Countdown"); world.lock.unlock()
+        waitFor("dry_run on Countdown") { ((svc.snapshot()["lastDecision"] as? JSONObject)?["text"] as? String ?? "").contains("Countdown") }
         world.lock.lock(); XCTAssertTrue(world.pco.writes.isEmpty); world.lock.unlock()
 
         // Preroll for the first service: arms by itself and catches LIVE up.

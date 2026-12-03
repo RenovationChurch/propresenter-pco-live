@@ -50,6 +50,7 @@ func oct25Harness(armed: Bool = true, playlist: [String] = OCT25_PLAYLIST, wall:
     let pp = FakeProPresenter(playlist: playlist.map { FakePPEntry($0, isPCO: false) })
     let h = Harness(armed: armed, pco: pco, pp: pp)
     h.clock.wall = iso(wall)
+    _ = h.engine.tick()  // started before ProPresenter cued anything
     return h
 }
 
@@ -210,19 +211,19 @@ final class RealPlanEngineTests: XCTestCase {
     func testDryRunStillReportsOutsideServiceTimes() {
         let h = oct25Harness(armed: false, wall: "2026-10-20T13:06:00Z")
         let d = h.fireAt(5)
-        XCTAssertEqual(d.action, "refused")  // not started -> Baptisms passes 5 matched items
+        XCTAssertEqual(d.action, "dry_run", d.describe())
         let c = h.fireAt(0)
         XCTAssertEqual(c.action, "dry_run", c.describe())
         XCTAssertTrue(c.reason.contains("not near a service time"))
     }
 
-    func testSkippingRealSlidesStillNeedsConfirm() {
+    func testSkippingSlidesMovesStraightThere() {
         let h = oct25Harness()
         h.pcoFake.place("jtg1")
         h.pcoFake.controller = ME
         let d = h.fireAt(9)  // straight to the message
-        XCTAssertEqual(d.action, "refused", d.describe())
-        XCTAssertTrue(h.pcoFake.writes.isEmpty)
+        XCTAssertEqual(d.action, "moved", d.describe())
+        XCTAssertEqual(h.liveId, "msg")
     }
 
     func testDescribeShowsWarning() {
@@ -342,7 +343,7 @@ func dismissalHarness(armed: Bool = true, wall: String, endItem: String = "DISMI
     let pco = FakePCO(items: OCT25 + [FakeItem("dismiss", "DISMISSAL", "item")])
     pco.planTimes = [("pt9", "service", "2026-10-25T13:00:00Z"), ("pt1050", "service", "2026-10-25T14:50:00Z")]
     let pp = FakeProPresenter(playlist: (OCT25_PLAYLIST + ["Dismissal"]).map { FakePPEntry($0, isPCO: false) })
-    let h = Harness(armed: armed, settings: SyncSettings(debounceSeconds: 1.0, maxJump: 3, planRefreshSeconds: 0, serviceEndItem: endItem),
+    let h = Harness(armed: armed, settings: SyncSettings(debounceSeconds: 1.0, planRefreshSeconds: 0, serviceEndItem: endItem),
                     pco: pco, pp: pp)
     h.clock.wall = iso(wall)
     return h

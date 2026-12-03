@@ -38,7 +38,7 @@ final class MatcherTests: XCTestCase {
     func testAlias() {
         let r = Matcher(ITEMS, MatchSettings(aliases: ["Way Maker (Live)": "Way Maker"])).match(ref("Way Maker (live)"))
         XCTAssertEqual(r.item?.id, "1")
-        XCTAssertEqual(r.method, "alias")
+        XCTAssertEqual(r.method, "rule")
     }
 
     func testIgnoreExactAndRegex() {

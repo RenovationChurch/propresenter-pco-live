@@ -305,7 +305,7 @@ final class Harness {
         self.pp = ProPresenterClient(host: "127.0.0.1", port: 50001, transport: ppFake.transport)
         engine = SyncEngine(
             pco: self.pco, pp: self.pp, serviceTypeId: ST, planId: PLAN,
-            settings: settings ?? SyncSettings(debounceSeconds: 1.0, maxJump: 3, planRefreshSeconds: 0),
+            settings: settings ?? SyncSettings(debounceSeconds: 1.0, planRefreshSeconds: 0),
             matchSettings: match ?? MatchSettings(ignore: ["Pre-Service Loop", "regex:^backup"]),
             armed: armed, clock: { clock.t }, now: { clock.wall }, log: log
         )

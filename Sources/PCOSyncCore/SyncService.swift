@@ -59,7 +59,10 @@ public final class SyncService {
     public func start(armed: Bool) { start(mode: armed ? .armed : .dryRun) }
 
     /// Start syncing. Restarts if already running in another mode.
-    public func start(mode: SyncMode) {
+    /// `remember`: also make this the mode the app starts in at launch, so a
+    /// choice made in the menu or dashboard survives a restart or reboot.
+    public func start(mode: SyncMode, remember: Bool = false) {
+        if remember { rememberMode(mode) }
         cond.lock()
         let running = _state != .stopped
         let same = _mode == mode
@@ -85,6 +88,19 @@ public final class SyncService {
         }
         t.name = "pcosync-engine"
         t.start()
+    }
+
+    func rememberMode(_ mode: SyncMode) {
+        var cfg = store.config
+        guard cfg.app.startMode != mode.rawValue || !cfg.app.autoStart || cfg.app.startArmed != (mode == .armed) else { return }
+        cfg.app.startMode = mode.rawValue
+        cfg.app.startArmed = mode == .armed
+        cfg.app.autoStart = true
+        do {
+            try store.save(cfg)
+        } catch {
+            log.warning("Could not save the start mode: \(error)")
+        }
     }
 
     /// Stop syncing and give LIVE control back if we hold it. Blocks until done.
@@ -211,6 +227,8 @@ public final class SyncService {
         // Kept across an auto arm/disarm swap of the same plan.
         var carry: (planId: String, paused: Bool, serviceTime: Int?, ended: Int?)?
         var engine: SyncEngine?
+        // What ProPresenter showed when the last engine was swapped out.
+        var lastCue: Cue?
         var setupWait = 1.0
         var errorBackoff = 0.0
         var lastShown: [String]?
@@ -220,6 +238,8 @@ public final class SyncService {
             if engine == nil {
                 do {
                     let e = try makeEngine(armed: armed)
+                    e.inheritedCue = lastCue
+                    lastCue = nil
                     engine = e
                     setArmed(armed)
                     if let c = carry, c.planId == e.planId {
@@ -269,6 +289,8 @@ public final class SyncService {
                 }
             }
             guard let e = engine else { continue }
+            // Matching rules saved from the Mapping tab apply right away.
+            e.updateMatch(store.config.match)
 
             for (cmd, reply) in takeCommands() {
                 let r = e.command(cmd)
@@ -293,6 +315,7 @@ public final class SyncService {
                         addEvent("disarm", "Service times over: back to dry-run, LIVE control released")
                     }
                     carry = (e.planId, e.paused, e.selectedPt, e.endedRank)
+                    lastCue = e.cue
                     armed = w.open
                     engine = nil
                     continue
@@ -307,6 +330,7 @@ public final class SyncService {
                                                     leadMinutes: cfg.sync.serviceLeadMinutes),
                    ref != PlanRef(serviceTypeId: e.serviceTypeId, planId: e.planId) {
                     log.info("Next plan is now \(ref.planId) (was \(e.planId)); switching")
+                    lastCue = e.cue
                     e.release()
                     engine = nil
                     continue
@@ -375,8 +399,6 @@ public final class SyncService {
         s["planId"] = e.planId
         s["serviceTypeId"] = e.serviceTypeId
         s["paused"] = e.paused
-        s["confirmPending"] = e.confirmOnce
-        s["maxJump"] = e.settings.maxJump
         s["takeOver"] = e.settings.takeOver
         s["tookControl"] = e.tookControl
         s["status"] = e.status()

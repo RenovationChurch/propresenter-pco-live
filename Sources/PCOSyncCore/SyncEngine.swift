@@ -7,7 +7,7 @@
 //      is harmless). Optional periodic resync re-checks anyway.
 //   4. Match it to a PCO item. Ignored/unmatched -> do nothing, log why.
 //   5. Read LIVE's current item. Same as target -> do nothing.
-//   6. Guards: another controller holds LIVE; move larger than `maxJump`.
+//   6. Guard: another controller holds LIVE.
 //   7. Dry-run: log what would happen. Armed: take control if needed, then
 //      step next/previous ONE at a time, re-reading LIVE after every step,
 //      until LIVE is on the target. Abort on no progress or overshoot.
@@ -33,15 +33,18 @@
 // next service once its lead time has started, and are ignored before that.
 // After the last service ends nothing moves, and auto-arm disarms.
 //
-// Max jump counts only plan items ProPresenter could have fired. Skipping
-// items with no slide in the playlist (a host prayer, a setup moment) is
-// expected and never needs confirming.
+// Starting up: whatever ProPresenter already shows when an engine starts
+// (app launch, auto-arm, a new plan) may be left over from a run-through. It
+// is acted on only if a service is under way by the clock, or it was cued
+// during this service's preroll (the countdown, fired just before auto-arm).
+// Otherwise the engine waits for the next cue. (On 11/29 a leftover
+// DISMISSAL, acted on at auto-arm, stepped LIVE through the whole 9:00 service
+// before it began, recording every item as 0:00.)
 
 import Foundation
 
 public struct SyncSettings: Codable, Equatable {
     public var debounceSeconds = 1.0
-    public var maxJump = 3
     public var takeOver = false
     public var resyncSeconds = 0.0
     public var planRefreshSeconds = 300.0
@@ -60,12 +63,11 @@ public struct SyncSettings: Codable, Equatable {
     /// Title of the plan item that ends a service. Empty = none.
     public var serviceEndItem = "DISMISSAL"
 
-    public init(debounceSeconds: Double = 1.0, maxJump: Int = 3, takeOver: Bool = false, resyncSeconds: Double = 0,
+    public init(debounceSeconds: Double = 1.0, takeOver: Bool = false, resyncSeconds: Double = 0,
                 planRefreshSeconds: Double = 300, playlistNameContains: String = "", releaseOnExit: Bool = true,
                 autoServiceTime: Bool = true, serviceLeadMinutes: Double = 20, onlyDuringServices: Bool = true,
                 serviceWindowMinutes: Double = 180, autoArmLeadMinutes: Double = 5, serviceEndItem: String = "DISMISSAL") {
         self.debounceSeconds = debounceSeconds
-        self.maxJump = maxJump
         self.takeOver = takeOver
         self.resyncSeconds = resyncSeconds
         self.planRefreshSeconds = planRefreshSeconds
@@ -81,7 +83,7 @@ public struct SyncSettings: Codable, Equatable {
 }
 
 public struct Decision {
-    /// paused|debounce|unchanged|skip|in_sync|dry_run|moved|refused|error
+    /// paused|debounce|unchanged|waiting|skip|in_sync|dry_run|moved|refused|error
     public var action: String
     public var reason = ""
     public var ppName: String?
@@ -130,6 +132,14 @@ struct SlotKey: Hashable {
     let item: String?
 }
 
+/// The ProPresenter item up now and when it was first seen (nil = it was
+/// already up when we started, so we don't know). Handed from one engine to
+/// the next when auto-arm swaps them.
+struct Cue {
+    let key: ActiveKey
+    let since: Date?
+}
+
 struct ActiveKey: Equatable {
     let playlist: String?
     let uuid: String?
@@ -150,7 +160,7 @@ public final class SyncEngine {
     public let serviceTypeId: String
     public let planId: String
     public var settings: SyncSettings
-    public let matchSettings: MatchSettings
+    public private(set) var matchSettings: MatchSettings
     public let armed: Bool
     let clock: () -> Double
     /// Wall-clock time, for service times.
@@ -179,7 +189,12 @@ public final class SyncEngine {
     var lastCheck = 0.0
     var loadedAt = 0.0
     public private(set) var selectedPt: Int?  // explicit service-time rank, nil = follow LIVE
-    public private(set) var confirmOnce = false
+    /// The first ProPresenter read hasn't happened yet (see "Starting up").
+    var startup = true
+    /// What ProPresenter shows, from the last read.
+    var cue: Cue?
+    /// From the engine this one replaced.
+    var inheritedCue: Cue?
     public private(set) var paused = false
     public private(set) var tookControl = false
     /// Highest service-time rank that has ended (LIVE reached the end item).
@@ -246,7 +261,7 @@ public final class SyncEngine {
 
     // MARK: operator commands
 
-    public static let commandHelp = "Commands: status, pause, resume, confirm, next-service, prev-service, auto-service, reload, quit"
+    public static let commandHelp = "Commands: status, pause, resume, next-service, prev-service, auto-service, reload, quit"
 
     public func command(_ line: String) -> String {
         let cmd = line.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -259,10 +274,6 @@ public final class SyncEngine {
             paused = false
             forceRecheck()
             return "Resumed."
-        case "confirm":
-            confirmOnce = true
-            forceRecheck()
-            return "Next move may exceed max_jump=\(settings.maxJump) once."
         case "next-service", "prev-service":
             let base = selectedPt ?? lastPtRank
             let delta = cmd == "next-service" ? 1 : -1
@@ -294,7 +305,7 @@ public final class SyncEngine {
 
     public func status() -> String {
         let svc = selectedPt.map { "\($0 + 1)\(ptLabel($0))" } ?? "follow LIVE"
-        return "mode=\(armed ? "ARMED" : "dry-run") paused=\(paused ? "True" : "False") service_time=\(svc) max_jump=\(settings.maxJump) take_over=\(settings.takeOver ? "True" : "False")"
+        return "mode=\(armed ? "ARMED" : "dry-run") paused=\(paused ? "True" : "False") service_time=\(svc) take_over=\(settings.takeOver ? "True" : "False")"
     }
 
     func ptLabel(_ rank: Int) -> String {
@@ -303,6 +314,15 @@ public final class SyncEngine {
     }
 
     func forceRecheck() { handledKey = nil }
+
+    /// New matching rules (from the Mapping tab) without a restart.
+    public func updateMatch(_ m: MatchSettings) {
+        guard m != matchSettings else { return }
+        matchSettings = m
+        matcher = Matcher(items, m)
+        for bad in matcher.badPatterns { log?.warning("Ignoring invalid ignore pattern \(bad)") }
+        forceRecheck()
+    }
 
     /// Rank of the service time LIVE was last seen in (or the operator chose).
     public var effectiveServiceTime: Int { selectedPt ?? lastPtRank }
@@ -331,6 +351,22 @@ public final class SyncEngine {
         lastActive = active
 
         let key = ActiveKey(active)
+        if cue?.key != key {
+            let known = startup ? inheritedCue.flatMap { $0.key == key ? $0.since : nil } : self.now()
+            cue = Cue(key: key, since: known)
+        }
+        if startup {
+            startup = false
+            if active.item != nil && !serviceUnderway() && !cuedInPreroll(cue?.since) {
+                // Left over from before we started: wait for the next cue.
+                candidateKey = key
+                handledKey = key
+                lastCheck = now
+                let what = active.item.map { "'\($0.name)'" } ?? "item"
+                log?.info("ProPresenter was already on \(what) when syncing started; waiting for the next cue")
+                return Decision("waiting", "already up when syncing started (no service under way); waiting for the next cue", ppName: active.item?.name)
+            }
+        }
         if key != candidateKey {
             candidateKey = key
             candidateSince = now
@@ -408,16 +444,8 @@ public final class SyncEngine {
         }
 
         let steps = estimateSteps(curI, tgt)
-        let jump = jumpSize(curI, tgt, playlist)
         let direction = tgt > curI ? "forward" : "back"
         base.steps = steps
-
-        if jump > settings.maxJump && !confirmOnce {
-            base.action = "refused"
-            base.reason = "would move \(direction) past \(jump - 1) matched item(s) (> max_jump \(settings.maxJump)); "
-                + "type 'confirm' to allow once, or 'next-service' if a new service time started"
-            return base
-        }
 
         let outside = outsideServiceTimes()
         if armed && outside {
@@ -443,7 +471,6 @@ public final class SyncEngine {
             return base
         }
 
-        confirmOnce = false
         let d = move(live, curI, tgt, ctrl, base)
         if let l = lastLive {
             let p = position(l)
@@ -495,6 +522,32 @@ public final class SyncEngine {
         return rank
     }
 
+    /// A service is running by the clock (between its start time and the end
+    /// of its window) and hasn't reached its end item. Plans without service
+    /// times count as always under way.
+    func serviceUnderway() -> Bool {
+        if planTimes.allSatisfy({ $0.start == nil }) { return true }
+        let t = now()
+        for (n, pt) in planTimes.enumerated() {
+            guard let s = pt.start, s <= t, t <= s.addingTimeInterval(settings.serviceWindowMinutes * 60) else { continue }
+            if (endedRank ?? -1) < n { return true }
+        }
+        return false
+    }
+
+    /// `since` falls in the preroll or run time of a service that hasn't ended.
+    func cuedInPreroll(_ since: Date?) -> Bool {
+        guard let s = since else { return false }
+        let t = now()
+        for (n, pt) in planTimes.enumerated() where (endedRank ?? -1) < n {
+            guard let start = pt.start else { continue }
+            if start.addingTimeInterval(-settings.serviceLeadMinutes * 60) <= s && t <= start.addingTimeInterval(settings.serviceWindowMinutes * 60) {
+                return true
+            }
+        }
+        return false
+    }
+
     /// True when the plan has service times and none is on now.
     func outsideServiceTimes() -> Bool {
         guard settings.onlyDuringServices else { return false }
@@ -508,9 +561,11 @@ public final class SyncEngine {
 
     /// For auto-arm: whether a service time is on now (from
     /// `autoArmLeadMinutes` before it starts until `serviceWindowMinutes`
-    /// after), and when that next changes. Overlapping windows (9:00 and
-    /// 10:50) count as one, so it stays armed between them. Plans without
-    /// service times are never "on". Ignores `onlyDuringServices`.
+    /// after), and when that next changes. Services less than
+    /// `sameDayGapHours` apart (9:00 and 10:50) count as one window, so it
+    /// stays armed in between instead of giving LIVE control back and taking
+    /// it again; the end item keeps the next service from starting early.
+    /// Plans without service times are never "on". Ignores `onlyDuringServices`.
     public func serviceWindow() -> (open: Bool, nextChange: Date?) {
         if allServicesEnded { return (false, nil) }
         let lead = settings.autoArmLeadMinutes * 60, len = settings.serviceWindowMinutes * 60
@@ -518,7 +573,7 @@ public final class SyncEngine {
         // Merge overlapping windows.
         var merged: [(Date, Date)] = []
         for w in windows {
-            if let last = merged.last, w.0 <= last.1 {
+            if let last = merged.last, w.0 <= last.1.addingTimeInterval(Self.sameDayGapHours * 3600) {
                 merged[merged.count - 1].1 = max(last.1, w.1)
             } else {
                 merged.append(w)
@@ -528,6 +583,8 @@ public final class SyncEngine {
         if let on = merged.first(where: { $0.0 <= t && t <= $0.1 }) { return (true, on.1) }
         return (false, merged.first(where: { $0.0 > t })?.0)
     }
+
+    static let sameDayGapHours = 6.0
 
     // MARK: end of service
 
@@ -543,14 +600,15 @@ public final class SyncEngine {
     }
 
     /// Record that a service ended if LIVE is on (or past) its end item, and
-    /// that service is on by the clock (so a rehearsal never counts).
+    /// that service has actually started by the clock. A run-through in the
+    /// preroll that ends on DISMISSAL never counts.
     func noteEnded(_ pos: Int?) {
         guard let p = pos, p >= 0, p < slots.count, !settings.serviceEndItem.isEmpty else { return }
         let rank = ptRank[slots[p].planTimeId] ?? 0
         guard let endSlot = slots.firstIndex(where: { (ptRank[$0.planTimeId] ?? 0) == rank && $0.item.map(isEndItem) == true }),
               p >= endSlot else { return }
         if rank < planTimes.count, let start = planTimes[rank].start,
-           now() < start.addingTimeInterval(-settings.serviceLeadMinutes * 60) { return }
+           now() < start { return }
         if (endedRank ?? -1) < rank {
             endedRank = rank
             log?.info("Service time \(rank + 1) of \(max(planTimes.count, 1))\(ptLabel(rank)) is over (LIVE reached '\(slots[endSlot].item!.title)')")
@@ -572,17 +630,6 @@ public final class SyncEngine {
             return "service \(e + 1) is over; service \(next + 1)\(ptLabel(next)) hasn't started yet"
         }
         return nil
-    }
-
-    /// How big a move is, counting only plan items ProPresenter could fire:
-    /// matched items passed over, plus the target.
-    func jumpSize(_ cur: Int, _ tgt: Int, _ playlist: [PPPlaylistItem]?) -> Int {
-        guard let pl = playlist, !pl.isEmpty else { return estimateSteps(cur, tgt) }
-        let reachable = matcher.reachableItemIds(pl)
-        let lo = min(cur, tgt), hi = max(cur, tgt)
-        if hi - lo <= 1 { return 1 }
-        let passed = slots[(lo + 1)..<hi].filter { s in s.item.map { !$0.isHeader && reachable.contains($0.id) } ?? false }.count
-        return passed + 1
     }
 
     // MARK: writes

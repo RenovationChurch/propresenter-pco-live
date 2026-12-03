@@ -105,7 +105,7 @@ public final class WebAPI {
             } else {
                 mode = body?["armed"] as? Bool == true ? .armed : .dryRun
             }
-            service.start(mode: mode)
+            service.start(mode: mode, remember: true)
             let msg = [SyncMode.dryRun: "Started dry-run", .armed: "Started ARMED",
                        .auto: "Started auto-arm: arms itself around service times"][mode]!
             return .json(["ok": true, "message": msg])
@@ -125,6 +125,8 @@ public final class WebAPI {
             return .json(["plans": Array(rows)])
         case ("GET", "/api/mapping"):
             return .json(try mapping())
+        case ("POST", "/api/mapping/rule"):
+            return try saveRule(req)
         case ("GET", "/api/test-connection"):
             return .json(testConnection())
         default:
@@ -158,6 +160,11 @@ public final class WebAPI {
     func saveConfig(_ req: WebRequest) throws -> HTTPResponse {
         guard var obj = req.json() else { return error(400, "expected JSON") }
         let old = store.config
+        // Matching rules live on the Mapping tab; a settings save without
+        // them keeps the current ones.
+        if obj["match"] == nil {
+            obj["match"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(old.match))
+        }
         // An empty password field means "keep the current one".
         if var web = obj["web"] as? JSONObject {
             if (web["password"] as? String ?? "").isEmpty { web["password"] = old.web.password }
@@ -168,7 +175,8 @@ public final class WebAPI {
         try store.save(cfg)
         log.info("Settings saved")
         var message = "Saved."
-        if cfg.pco != old.pco || cfg.propresenter != old.propresenter || cfg.sync != old.sync || cfg.match != old.match || cfg.app.logLevel != old.app.logLevel {
+        // Matching changes apply on the next tick without a restart.
+        if cfg.pco != old.pco || cfg.propresenter != old.propresenter || cfg.sync != old.sync || cfg.app.logLevel != old.app.logLevel {
             if service.isRunning {
                 service.restartIfRunning()
                 message += " Sync restarted with the new settings."
@@ -243,6 +251,61 @@ public final class WebAPI {
         return out
     }
 
+    /// Add or remove a matching rule or ignore entry from the Mapping tab.
+    /// Body: {pattern, target} adds a rule; {pattern, ignore: true} adds to
+    /// the ignore list; with remove: true either one is taken out instead.
+    func saveRule(_ req: WebRequest) throws -> HTTPResponse {
+        guard let obj = req.json() else { return error(400, "expected JSON") }
+        let pattern = (obj["pattern"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let target = (obj["target"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let ignore = obj["ignore"] as? Bool == true
+        let remove = obj["remove"] as? Bool == true
+        var cfg = store.config
+        if let pos = obj["positionalFallback"] as? Bool {
+            cfg.match.positionalFallback = pos
+            try store.save(cfg)
+            return .json(["ok": true, "message": pos ? "Matching PCO-linked entries by position." : "No longer matching by position."])
+        }
+        if pattern.isEmpty { return error(400, "pattern missing") }
+        let key = ruleKey(pattern)
+        let message: String
+        if ignore {
+            cfg.match.ignore.removeAll { ruleKey($0) == key }
+            if !remove {
+                cfg.match.ignore.append(pattern)
+                cfg.match.aliases = cfg.match.aliases.filter { ruleKey($0.key) != key }
+            }
+            message = remove ? "No longer ignoring “\(pattern)”." : "LIVE will never move for “\(pattern)”."
+        } else {
+            cfg.match.aliases = cfg.match.aliases.filter { ruleKey($0.key) != key }
+            if !remove {
+                if target.isEmpty { return error(400, "choose a PCO item") }
+                if isWildcardPattern(pattern) && wildcardRegex(pattern) == nil { return error(400, "“\(pattern)” isn't a usable pattern") }
+                cfg.match.aliases[pattern] = target
+                // A rule does nothing for a name that's also ignored.
+                let re = isWildcardPattern(pattern) ? wildcardRegex(pattern) : nil
+                cfg.match.ignore.removeAll { entry in
+                    if entry.hasPrefix(regexPrefix) { return false }
+                    let n = normalize(entry)
+                    if let re { return re.firstMatch(in: n, range: NSRange(n.startIndex..., in: n)) != nil }
+                    return n == normalize(pattern)
+                }
+            }
+            message = remove ? "Removed the rule for “\(pattern)”." : "“\(pattern)” → \(target) saved."
+        }
+        try store.save(cfg)
+        log.info("Mapping: \(message)")
+        return .json(["ok": true, "message": message, "match": try JSONSerialization.jsonObject(with: JSONEncoder().encode(cfg.match))])
+    }
+
+    /// Two rule patterns are the same rule if they read the same.
+    func ruleKey(_ p: String) -> String {
+        p.lowercased().split(whereSeparator: \.isWhitespace).map { w in
+            w.split(omittingEmptySubsequences: false, whereSeparator: { "*#".contains($0) }).map { normalize(String($0)) }
+                .joined(separator: w.contains("*") ? "*" : "#")
+        }.joined(separator: " ")
+    }
+
     func mapping() throws -> JSONObject {
         let cfg = store.config
         let pco = try pcoClient()
@@ -250,11 +313,32 @@ public final class WebAPI {
                                       leadMinutes: cfg.sync.serviceLeadMinutes)
         let items = try pco.planItems(ref.serviceTypeId, ref.planId)
         let matcher = Matcher(items, cfg.match)
+        // Plan items to choose from, with the title a rule should use: without
+        // " - Person" when that's still unique, so it outlasts this week.
+        let targets = items.filter { !$0.isHeader }
+        let baseCount = Dictionary(grouping: targets, by: { normalize(titleBase($0.title)) }).mapValues(\.count)
+        let choices: [JSONObject] = targets.map { i in
+            let base = titleBase(i.title)
+            let distinctTitles = Set(targets.filter { normalize(titleBase($0.title)) == normalize(base) }.map { normalize($0.title) }).count
+            let ruleTitle = (baseCount[normalize(base)] ?? 0) <= 1 || distinctTitles == 1 ? base : i.title
+            return ["id": i.id, "title": i.title, "sequence": i.sequence, "ruleTarget": ruleTitle]
+        }
+        let rules: [JSONObject] = cfg.match.aliases.sorted { $0.key.lowercased() < $1.key.lowercased() }.map { ["pattern": $0.key, "target": $0.value] }
+        var out: JSONObject = ["planId": ref.planId, "planLabel": ref.label, "items": choices, "rules": rules,
+                               "ignore": cfg.match.ignore, "positionalFallback": cfg.match.positionalFallback]
         let pp = ppClient()
-        let active = try pp.active()
+        let active: PPActive
+        do {
+            active = try pp.active()
+        } catch {
+            out["playlist"] = ""; out["rows"] = [JSONObject](); out["unmatchedItems"] = [JSONObject]()
+            out["message"] = "\(error)"
+            return out
+        }
         guard let pl = active.playlist else {
-            return ["planId": ref.planId, "planLabel": ref.label, "playlist": "", "rows": [], "unmatchedItems": [],
-                    "message": "ProPresenter has no active playlist. Click an item in the service playlist first."]
+            out["playlist"] = ""; out["rows"] = [JSONObject](); out["unmatchedItems"] = [JSONObject]()
+            out["message"] = "ProPresenter has no active playlist. Click an item in the service playlist first."
+            return out
         }
         let playlist = try pp.playlistItems(pl)
         var hit = Set<String>()
@@ -267,7 +351,9 @@ public final class WebAPI {
                 "type": entry.type,
                 "isPCO": entry.isPCO,
                 "target": r.item?.title ?? "",
+                "itemId": r.item?.id ?? "",
                 "sequence": r.item?.sequence ?? 0,
+                "pattern": suggestedPattern(entry.name),
                 "alternatives": r.alternatives.map(\.sequence),
                 "method": r.method,
                 "score": (r.score * 100).rounded() / 100,
@@ -277,7 +363,10 @@ public final class WebAPI {
         }
         // Plan items no ProPresenter entry fires: LIVE passes over these.
         let unmatched = items.filter { !$0.isHeader && !hit.contains($0.id) }.map { ["sequence": $0.sequence, "title": $0.title] as JSONObject }
-        return ["planId": ref.planId, "planLabel": ref.label, "playlist": pl.name, "rows": rows, "unmatchedItems": unmatched]
+        out["playlist"] = pl.name
+        out["rows"] = rows
+        out["unmatchedItems"] = unmatched
+        return out
     }
 }
 

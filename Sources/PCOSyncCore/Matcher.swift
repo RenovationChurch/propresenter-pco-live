@@ -4,7 +4,11 @@
 //   1. Ignore list -> never matched (pre-service loop, announcements, backups...).
 //   2. Header items are never targets. ProPresenter can't "fire" a header, and
 //      LIVE has nothing to record for one.
-//   3. Aliases: an explicit ProPresenter-name -> PCO-title mapping from config.
+//   3. Rules (`aliases`): ProPresenter name -> PCO title, from the Mapping
+//      tab. A name may use wildcards: `#` = any number, `*` = any words
+//      ("gospel of john week # message" = MESSAGE). Exact names win over
+//      wildcard rules. The title may leave off " - Person" so the rule keeps
+//      working when the speaker changes.
 //   4. Best guess. Every (ProPresenter entry, plan item) pair gets a score:
 //        title      exact title, or the title without " - Person"
 //                   ("Baptisms" = "BAPTISMS - Joey"), joined words
@@ -24,6 +28,10 @@
 //      song used twice but in the playlist once), the result lists the others
 //      as alternatives and the engine picks the next one ahead of LIVE.
 // Anything else is unmatched, and an unmatched item never moves LIVE.
+//
+// Aspect-ratio tags in ProPresenter names ("Closing 16X9", "4:3") are ignored.
+// Two playlist entries for one plan item ("Closing" and "Closing 16X9" side by
+// side) both match it, as long as that keeps the playlist in plan order.
 
 import Foundation
 
@@ -57,6 +65,43 @@ public func normalize(_ text: String) -> String {
         }
     }
     return out
+}
+
+let aspectTag = try! NSRegularExpression(pattern: #"(?<![0-9])[0-9]{1,2}\s*[x×:]\s*[0-9]{1,2}(?![0-9])"#, options: [.caseInsensitive])
+
+/// "Closing 16X9" -> "Closing". Leaves the name alone if nothing else is left.
+public func stripNoise(_ name: String) -> String {
+    let out = aspectTag.stringByReplacingMatches(in: name, range: NSRange(name.startIndex..., in: name), withTemplate: " ")
+    return normalize(out).isEmpty ? name : out
+}
+
+/// A rule pattern that matches this name and next week's version of it:
+/// normalized, aspect tags dropped, numbers as `#`.
+/// "Gospel of John - Week 8 (Message) 16X9" -> "gospel of john week # message"
+public func suggestedPattern(_ name: String) -> String {
+    normalize(stripNoise(name)).split(separator: " ").map { isNumber(String($0)) ? "#" : String($0) }.joined(separator: " ")
+}
+
+func isWildcardPattern(_ p: String) -> Bool { p.contains("*") || p.contains("#") }
+
+/// A wildcard rule as a regex over normalized names.
+func wildcardRegex(_ pattern: String) -> NSRegularExpression? {
+    var parts: [String] = []
+    for raw in pattern.split(whereSeparator: \.isWhitespace) {
+        // "week#" or "*closing" -> split the wildcards out of the word.
+        var word = ""
+        func flush() {
+            let n = normalize(word)
+            if !n.isEmpty { parts.append(NSRegularExpression.escapedPattern(for: n)) }
+            word = ""
+        }
+        for ch in raw {
+            if ch == "*" { flush(); parts.append(".*") } else if ch == "#" { flush(); parts.append("[0-9]+") } else { word.append(ch) }
+        }
+        flush()
+    }
+    if parts.isEmpty { return nil }
+    return try? NSRegularExpression(pattern: "^" + parts.joined(separator: " ?") + "$")
 }
 
 /// "BAPTISMS - Joey" -> "BAPTISMS". Plans name the person after a spaced dash.
@@ -119,7 +164,7 @@ func overlap(_ name: [String], _ target: [String]) -> (Int, Int) {
 
 public struct MatchResult {
     public let item: PlanItem?
-    public let method: String  // ignored | header | alias | title | description | position | none
+    public let method: String  // ignored | header | rule | title | description | position | none
     public let reason: String
     public var score = 0.0
     /// Identical plan items (e.g. the same song used twice) this entry could
@@ -184,6 +229,8 @@ public final class Matcher {
     private var ignoreExact: Set<String> = []
     private var ignoreRegex: [NSRegularExpression] = []
     private var aliases: [String: String] = [:]
+    private var wildcardRules: [(NSRegularExpression, String)] = []
+    private var ignoreWildcards: [NSRegularExpression] = []
     private var cache: (playlist: [PPPlaylistItem], alignment: Alignment)?
     /// Ignore patterns that failed to compile, for the UI to report.
     public private(set) var badPatterns: [String] = []
@@ -205,7 +252,9 @@ public final class Matcher {
             )
         }
         for pattern in settings.ignore {
-            if pattern.hasPrefix(regexPrefix) {
+            if isWildcardPattern(pattern) && !pattern.hasPrefix(regexPrefix) {
+                if let re = wildcardRegex(pattern) { ignoreWildcards.append(re) } else { badPatterns.append(pattern) }
+            } else if pattern.hasPrefix(regexPrefix) {
                 let body = String(pattern.dropFirst(regexPrefix.count))
                 if let re = try? NSRegularExpression(pattern: body, options: [.caseInsensitive]) {
                     ignoreRegex.append(re)
@@ -216,24 +265,43 @@ public final class Matcher {
                 ignoreExact.insert(normalize(pattern))
             }
         }
-        for (k, v) in settings.aliases { aliases[normalize(k)] = normalize(v) }
+        for (k, v) in settings.aliases.sorted(by: { $0.key < $1.key }) {
+            if isWildcardPattern(k) {
+                if let re = wildcardRegex(k) { wildcardRules.append((re, normalize(v))) } else { badPatterns.append(k) }
+            } else {
+                aliases[normalize(k)] = normalize(v)
+            }
+        }
+        // Longer (more specific) patterns first.
+        wildcardRules.sort { $0.0.pattern.count > $1.0.pattern.count }
+    }
+
+    /// The PCO title a rule maps this name to, if any.
+    public func ruleTarget(_ name: String) -> String? {
+        let n = normalize(name), c = normalize(stripNoise(name))
+        if let a = aliases[n] ?? aliases[c] { return a }
+        let range = NSRange(c.startIndex..., in: c)
+        return wildcardRules.first { $0.0.firstMatch(in: c, range: range) != nil }?.1
     }
 
     public func isIgnored(_ name: String) -> Bool {
         if ignoreExact.contains(normalize(name)) { return true }
+        let c = normalize(stripNoise(name))
+        if ignoreWildcards.contains(where: { $0.firstMatch(in: c, range: NSRange(c.startIndex..., in: c)) != nil }) { return true }
         let range = NSRange(name.startIndex..., in: name)
         return ignoreRegex.contains { $0.firstMatch(in: name, range: range) != nil }
     }
 
     // MARK: scoring
 
-    func score(_ name: String, _ item: PlanItem) -> Score? {
+    func score(_ rawName: String, _ item: PlanItem) -> Score? {
         guard let k = keys[item.id] else { return nil }
+        if let rule = ruleTarget(rawName) {
+            return rule == k.full || rule == k.base ? Score(value: 1.0, method: "rule", why: "mapping rule") : nil
+        }
+        let name = stripNoise(rawName)
         let n = normalize(name)
         if n.isEmpty { return nil }
-        if let alias = aliases[n] {
-            return alias == k.full || alias == k.base ? Score(value: 1.0, method: "alias", why: "alias") : nil
-        }
         if n == k.full { return Score(value: 1.0, method: "title", why: "title match") }
         let c = compact(name)
         let nw = words(name)
@@ -328,11 +396,13 @@ public final class Matcher {
         for (i, e) in entries.enumerated() {
             for (j, t) in targets.enumerated() { scores[i][j] = score(playlist[e].name, t) }
         }
+        // Entries a rule maps: only ever their rule's item, wherever it is.
+        let ruled = Set(entries.indices.filter { ruleTarget(playlist[entries[$0]].name) != nil })
         // PCO-linked entries line up by position when the counts agree.
         if settings.positionalFallback {
             let linked = entries.indices.filter { playlist[entries[$0]].isPCO }
             if !linked.isEmpty && linked.count == b {
-                for (j, i) in linked.enumerated() where (scores[i][j]?.value ?? 0) < 0.6 {
+                for (j, i) in linked.enumerated() where (scores[i][j]?.value ?? 0) < 0.6 && !ruled.contains(i) {
                     scores[i][j] = Score(value: 0.6, method: "position", why: "positional match (PCO-linked entry \(j + 1))")
                 }
             }
@@ -359,6 +429,22 @@ public final class Matcher {
             } else {
                 j += 1
             }
+        }
+        // A second entry for an item that's already matched ("Closing" and
+        // "Closing 16X9"), where that keeps the playlist in plan order.
+        let inOrder = pairs
+        for r in 0..<a where pairs[r] == nil {
+            let before = inOrder.filter { $0.key < r }.max { $0.key < $1.key }?.value ?? -1
+            let after = inOrder.filter { $0.key > r }.min { $0.key < $1.key }?.value ?? b
+            let options = (max(before, 0)..<b).filter { $0 <= after && (scores[r][$0]?.value ?? 0) >= matchThreshold }
+                .filter { c in inOrder.contains { $0.value == c } }
+            if let best = options.max(by: { scores[r][$0]!.value < scores[r][$1]!.value }) { pairs[r] = best }
+        }
+        // A rule wins even out of order or when another entry has the item.
+        for r in ruled.sorted() where pairs[r] == nil {
+            let options = (0..<b).filter { scores[r][$0] != nil }
+            let used = Set(pairs.values)
+            if let c = options.first(where: { !used.contains($0) }) ?? options.first { pairs[r] = c }
         }
         // Strong matches that couldn't be lined up in order (the playlist is
         // in a different order than the plan) still count.

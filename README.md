@@ -10,11 +10,11 @@ It doesn't blindly press "next". Each time ProPresenter settles on a playlist it
 
 ## What it does, and what it won't do
 
-- **Dry-run is the default.** It shows what it *would* do and writes nothing to Planning Center. You press **Arm** to let it move LIVE, or **Auto-arm** to have it arm itself around service times (see below).
+- **Auto-arm is the default.** It runs in dry-run (showing what it *would* do, writing nothing to Planning Center) until shortly before each service time, arms itself for the services, and goes back to dry-run after the last one (see below). Whichever mode you pick in the menu bar or dashboard is remembered across restarts and reboots.
 - **It takes LIVE control.** Only one controller can drive LIVE. When armed, it takes control if nobody has it. If a person already has control, it does **not** take over unless you turn on "Take LIVE control even if a person already has it".
 - It **never** moves LIVE for an item on your ignore list, an item with no match, or a header. The activity feed says why.
 - It **never** acts when ProPresenter or Planning Center can't be reached. It retries and shows the problem on the dashboard.
-- It refuses to move LIVE past more than *max jump* matched items at once (default 3) until you press **Confirm big move**. Plan items with no ProPresenter slide (a host prayer, a baptism setup) don't count: LIVE passes over them on its way to the next matched item.
+- Whatever ProPresenter already shows when it starts or arms is left alone unless a service is under way, or it was cued in that service's preroll (the countdown). A slide left up from a run-through never moves LIVE: it waits for the next cue.
 - When armed, it only moves LIVE around service times: from 20 minutes before each service until 3 hours after it starts. Rehearsals, run-throughs and mid-week tests never record times.
 - When you stop or quit it, it gives LIVE control back, but only if it still holds it.
 
@@ -52,21 +52,26 @@ Open **http://127.0.0.1:8642** (or menu-bar icon › **Open Dashboard…**) and 
 
 Open the service playlist in ProPresenter and click any item in it. Then open the **Mapping** tab.
 
-Every item that should move LIVE should show a PCO item, with how sure the match is (*sure*, *likely* or *best guess*). Anything that shouldn't (loops, announcement slides, backups) should show `— no move —`. Below the table, **Plan items with no ProPresenter slide** lists what LIVE will pass over. Yellow banners flag things to double-check, like "ProPresenter says Week 3 but the plan says Week 4". Fix mismatches in **Settings › Matching**:
+Every item that should move LIVE should show a PCO item, with how sure the match is (*sure*, *likely* or *best guess*). Anything that shouldn't (loops, announcement slides, backups) should show `— no move —` or `Never move LIVE`. Below the table, **Plan items with no ProPresenter slide** lists what LIVE will pass over. Yellow banners flag things to double-check, like "ProPresenter says Week 3 but the plan says Week 4".
 
-- **Never move LIVE for:** one name per line. Matching ignores case and punctuation. Lines starting with `regex:` are regular expressions.
-- **Aliases:** one `ProPresenter name = PCO title` per line.
+**To fix a match, pick the right PCO item in that row.** PCOSync offers to save it as a rule:
+
+- **Rule** (the blue button) also catches next week's version of the name. It drops 16x9/4:3 tags and turns numbers into `#`, and the PCO side leaves off " - Person". Picking MESSAGE for "Gospel of John - Week 8 (Message) 16X9" saves `gospel of john week # message → MESSAGE`, which matches Week 9 with a new speaker too.
+- **"…" only** saves the exact name.
+- Picking **Never move LIVE** adds the name (or the rule) to the never-move list.
+
+Rules take effect immediately, even mid-service. The **Matching rules** and **Never move LIVE for** lists under the table show what's saved; you can remove entries or type new ones. In a rule's ProPresenter name, `#` is any number and `*` is any words; the never-move list also takes `regex:` patterns.
 
 How matching works, in order:
 1. **Ignore list:** never moves LIVE.
 2. **Headers:** never move LIVE.
-3. **Aliases:** your explicit ProPresenter-name → PCO-title map. Always wins.
+3. **Rules:** your ProPresenter-name → PCO-title rules from the Mapping tab. Always win. An exact name beats a wildcard rule.
 4. **Best guess:** each playlist entry is compared with each plan item:
-   - **Title.** Case, punctuation, accents, plurals and `&`/`and` are ignored. The person after a dash is ignored too ("Baptisms" = "BAPTISMS - Joey"), joined words count ("Pre-roll" = "PREROLL SLIDES"), and one name may contain the other ("Bumper" = "SERMON BUMPER", "Closing" = "HOST CLOSING - Jon").
+   - **Title.** Case, punctuation, accents, plurals, `&`/`and` and aspect-ratio tags ("Closing 16X9") are ignored. The person after a dash is ignored too ("Baptisms" = "BAPTISMS - Joey"), joined words count ("Pre-roll" = "PREROLL SLIDES"), and one name may contain the other ("Bumper" = "SERMON BUMPER", "Closing" = "HOST CLOSING - Jon").
    - **Description.** Most words of the name appear at the top of the item's description in PCO ("Gospel of John - Week 3" = "MESSAGE - Jon", described "Gospel of John Week 4").
    - **Position.** For playlists ProPresenter built from the PCO plan: the Nth PCO-linked entry = the Nth plan item, when the counts agree.
 
-   Then the whole playlist is lined up against the whole plan **in order**. That's what keeps repeated songs straight: the 1st "What A Worthy Name" in the playlist goes to the one before the baptisms, the 2nd to the one after. Entries you add by hand in between don't throw anything off.
+   Then the whole playlist is lined up against the whole plan **in order**. That's what keeps repeated songs straight: the 1st "What A Worthy Name" in the playlist goes to the one before the baptisms, the 2nd to the one after. Entries you add by hand in between don't throw anything off. Two entries side by side for one plan item ("Closing" and "Closing 16X9") both match it.
 5. **A song used twice but in the playlist once:** LIVE goes to the next copy ahead of where it is, so the same slide works for the opener and the closer.
 
 ## Running it
@@ -75,18 +80,17 @@ The dashboard shows what ProPresenter is on, where LIVE is, who controls LIVE, t
 
 | Control | What it does |
 |---|---|
-| **Start dry-run** | Follow ProPresenter and report what it would do. Writes nothing. |
-| **Arm (move LIVE)…** | Follow ProPresenter and move LIVE. Asks to confirm first. |
-| **Auto-arm at service times…** | Dry-run until a service time comes up, armed while one is on, then gives LIVE control back. Asks to confirm first. |
+| **Auto-arm at service times** | Dry-run until a service time comes up, armed while one is on, then gives LIVE control back. The default. |
+| **Dry-run** | Follow ProPresenter and report what it would do. Writes nothing. |
+| **Arm now…** | Follow ProPresenter and move LIVE now. Asks to confirm first. |
 | **Stop** | Stop following. Releases LIVE control if PCOSync holds it. |
 | **Pause / Resume** | Keep running but don't move LIVE. |
-| **Confirm big move** | Allow the next move once, even if it's bigger than max jump. |
 | **Service time: Previous / Next / Automatic** | Override the service time (e.g. 10:50 after 9:00). Rarely needed: **Automatic** (the default) follows LIVE and starts the next service on its own. |
 | **Reload plan** | Re-fetch the plan after editing it in PCO. It also refreshes every 5 minutes on its own. |
 
-The menu-bar icon shows the state at a glance. It's the Planning Center Services mark, with **ARM** in red when it's moving LIVE and **DRY** for dry-run (no text when stopped). A warning triangle means it can't reach ProPresenter or Planning Center, and a filled pause circle means it's paused. The same controls are in its menu.
+The menu-bar icon shows the state at a glance. It's the Planning Center Services mark with **AUTO** in auto-arm mode (red while armed for a service), or **ARM** in red / **DRY** when you've picked one of those (no text when stopped). A warning triangle means it can't reach ProPresenter or Planning Center, and a filled pause circle means it's paused. The same controls are in its menu.
 
-**Start syncing when the app launches** (on by default) starts it at login. **…starting in** picks how: **Dry-run** (the default), **Auto-arm** (recommended once you've tested it), or **Armed**.
+**Start syncing when the app launches** (on by default) starts it at login. **…starting in** picks how: **Auto-arm** (the default), **Dry-run** or **Armed**. Choosing a mode from the menu bar or dashboard sets this too, so it sticks after a restart or reboot. Turn on **Open at Login** in the menu bar so it comes back after a reboot.
 
 ### End of service
 
@@ -94,7 +98,7 @@ Settings › Service times › **A service ends at this PCO item** (default `DIS
 
 - That service is over. Cues after it don't move LIVE until the next service's lead time ("A service starts this many minutes early", 20 min by default). Then the next cue starts the next service.
 - After the **last** service, nothing moves LIVE, and Auto-arm disarms right away.
-- A DISMISSAL left over in LIVE from a rehearsal doesn't count: LIVE has to arrive there during the service.
+- A DISMISSAL left over in LIVE from a rehearsal doesn't count: LIVE has to arrive there after the service's start time. A run-through that ends on DISMISSAL in the preroll never ends the service.
 
 If the plan has no item by that name, the log says so and services end by the clock. Leave the setting empty to always end by the clock.
 
@@ -102,14 +106,14 @@ If the plan has no item by that name, the log says so and services end by the cl
 
 With **Auto-arm**, nobody has to press Arm on Sunday:
 
-- It runs in dry-run until **5 minutes before** the first service time (Settings › Service times › "Auto-arm this many minutes before a service"). Then it arms, takes LIVE control and catches LIVE up to ProPresenter.
-- It stays armed between services, as long as the next one starts within **3 hours** of the last ("A service can run this many minutes"). 9:00 and 10:50 count as one stretch.
-- When LIVE reaches the **end-of-service item** in the last service (see below), it gives LIVE control back and goes back to dry-run. If that item never comes up, it does this 3 hours after the last service time starts. The dashboard says when it will next arm or disarm. **AUTO · ARMED** / **AUTO · DRY-RUN** shows in the header, and **AUTO ARM** / **AUTO DRY** in the menu bar.
+- It runs in dry-run until **5 minutes before** the first service time (Settings › Service times › "Auto-arm this many minutes before a service"). Then it arms and takes LIVE control. If the countdown was cued in the preroll, LIVE catches up to it; a slide left up from the run-through is ignored until the next cue.
+- It stays armed between services on the same day (9:00 and 10:50), so it doesn't hand LIVE control back and take it again. The end-of-service item keeps the next service from starting early.
+- When LIVE reaches the **end-of-service item** in the last service (see below), it gives LIVE control back and goes back to dry-run. If that item never comes up, it does this 3 hours after the last service time starts ("A service can run this many minutes"). The dashboard says when it will next arm or disarm. **AUTO** shows in the header and the menu bar, red while armed.
 - Services on different days (Saturday night and Sunday morning, Christmas Eve) arm and disarm separately.
 - A plan with no service times in PCO never auto-arms. The dashboard says so; press **Arm** if you need it.
 - If you **Pause** before it arms, it stays paused after arming.
 
-To make it the everyday setup: Settings › App › **…starting in** › **Auto-arm**, and turn on **Open at Login** in the menu bar.
+It's the everyday setup out of the box; just keep **Open at Login** on in the menu bar.
 
 ### Multiple service times
 

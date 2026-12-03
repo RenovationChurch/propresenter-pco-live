@@ -68,14 +68,10 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(h.liveTitle, "Way Maker")
     }
 
-    func testBigJumpRefusedUntilConfirmed() {
+    func testBigJumpMovesStraightThere() {
         h.pcoFake.place("i1")
         h.pcoFake.controller = ME
-        XCTAssertEqual(h.fire("Doxology").action, "refused")
-        XCTAssertTrue(h.pcoFake.writes.isEmpty)
-        _ = h.engine.command("confirm")
-        h.clock.advance(0.5)
-        let d = h.engine.tick()
+        let d = h.fire("Doxology")
         XCTAssertEqual(d.action, "moved", d.describe())
         XCTAssertEqual(h.liveTitle, "Doxology")
     }
@@ -228,12 +224,12 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(h.pcoFake.writes.isEmpty)
     }
 
-    func testSecondServiceTimeNeedsOperator() {
+    func testNextServiceOverrideBeforeItsTime() {
         h.pcoFake.place("s4", "pt9")  // end of 9:00
         h.pcoFake.controller = ME
-        var d = h.fire("Countdown")  // 11:00 begins
-        XCTAssertEqual(d.action, "refused")  // would rewind the 9:00 service
-        XCTAssertTrue(d.reason.contains("next-service"))
+        var d = h.fire("Countdown")  // too early for 11:00: a rewind of 9:00
+        XCTAssertEqual(d.action, "moved", d.describe())
+        XCTAssertEqual(h.pcoFake.current()?.0, "pt9")
         _ = h.engine.command("next-service")
         h.clock.advance(0.5)
         d = h.engine.tick()
@@ -310,7 +306,7 @@ final class EngineTests: XCTestCase {
             XCTAssertEqual(d.action, "dry_run", d.describe())
             XCTAssertLessThanOrEqual(d.steps, 2)
         }
-        XCTAssertEqual(h.fire("Way Maker").action, "refused")  // jump back 5 is still refused, as armed would
+        XCTAssertEqual(h.fire("Way Maker").action, "dry_run")
         XCTAssertTrue(h.pcoFake.writes.isEmpty)
     }
 

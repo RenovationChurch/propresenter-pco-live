@@ -83,6 +83,16 @@ textarea { min-height: 90px; font-family: ui-monospace, SFMono-Regular, Menlo, m
   padding: 9px 16px; border-radius: 10px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; max-width: 90vw; }
 #toast.show { opacity: .95; }
 .hidden { display: none !important; }
+.badge.auto-dry { background: var(--accent); color: #fff; }
+td select { margin-top: 0; padding: 4px 6px; }
+tr.changed td { background: var(--live); }
+tr.fix td { background: var(--chip); }
+.fix .row { gap: 6px; }
+td.act { width: 1%; white-space: nowrap; text-align: right; }
+.mini { font-size: 13px; padding: 4px 10px !important; }
+code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--chip); padding: 1px 5px; border-radius: 5px; }
+.inputs { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: end; margin-top: 10px; }
+.inputs input { margin-top: 0; }
 @media (max-width: 600px) { header { padding: 10px 16px; } main { padding: 12px 16px 32px; } .big { font-size: 19px; } }
 </style>
 </head>
@@ -113,13 +123,12 @@ textarea { min-height: 90px; font-family: ui-monospace, SFMono-Regular, Menlo, m
   <section class="card">
     <h2>Control</h2>
     <div class="row">
-      <button class="b primary" id="btn-dry">Start dry-run</button>
-      <button class="b danger" id="btn-arm">Arm (move LIVE)…</button>
-      <button class="b" id="btn-auto" title="Dry-run until a service time comes up, armed while it's on, then gives LIVE control back">Auto-arm at service times…</button>
+      <button class="b primary" id="btn-auto" title="Dry-run until a service time comes up, armed while it's on, then gives LIVE control back">Auto-arm at service times</button>
+      <button class="b" id="btn-dry">Dry-run</button>
+      <button class="b danger" id="btn-arm">Arm now…</button>
       <button class="b" id="btn-stop">Stop</button>
       <span style="width:12px"></span>
       <button class="b" id="btn-pause">Pause</button>
-      <button class="b" id="btn-confirm" title="Allow the next move even if it's bigger than max jump">Confirm big move</button>
       <button class="b" id="btn-reload">Reload plan</button>
     </div>
     <div class="row" style="margin-top:10px">
@@ -140,12 +149,27 @@ textarea { min-height: 90px; font-family: ui-monospace, SFMono-Regular, Menlo, m
 </div>
 
 <div id="tab-mapping" class="hidden">
-  <div class="row"><button class="b primary" id="btn-map">Refresh mapping</button>
-    <span class="sub">Click an item in the service playlist in ProPresenter first. Read-only.</span></div>
+  <div class="row"><button class="b primary" id="btn-map">Refresh</button>
+    <span class="sub">Click an item in the service playlist in ProPresenter first. To fix a match, pick the right PCO item in its row.</span></div>
   <div id="map-msg" class="sub" style="margin:10px 0"></div>
   <div id="map-warn"></div>
-  <div class="table-wrap card"><table><thead><tr><th>#</th><th>ProPresenter item</th><th>Type</th><th>→ PCO item</th><th>How</th></tr></thead><tbody id="map-body"></tbody></table></div>
+  <div class="table-wrap card"><table><thead><tr><th>#</th><th>ProPresenter item</th><th>→ PCO item</th><th>How</th></tr></thead><tbody id="map-body"></tbody></table></div>
   <div id="map-unmatched" class="card" style="margin-top:12px"></div>
+  <section class="card">
+    <h2>Matching rules</h2>
+    <div class="sub">A rule always wins over automatic matching. In a ProPresenter name, <code>#</code> stands for any number and <code>*</code> for any words; case, punctuation and 16x9/4:3 tags are ignored. Leave “ - Person” off the PCO title so the rule still works when the speaker changes.</div>
+    <div class="table-wrap"><table><tbody id="rules-body"></tbody></table></div>
+    <div class="inputs"><label style="margin:0">ProPresenter name<input type="text" id="rule-pattern" spellcheck="false" placeholder="gospel of john week # message"></label>
+      <label style="margin:0">PCO title<input type="text" id="rule-target" spellcheck="false" placeholder="MESSAGE"></label>
+      <button class="b" id="btn-rule-add">Add rule</button></div>
+  </section>
+  <section class="card">
+    <h2>Never move LIVE for</h2>
+    <div class="sub">Loops, announcements, backups. Names (wildcards as above) or <code>regex:</code> patterns.</div>
+    <div class="table-wrap"><table><tbody id="ignore-body"></tbody></table></div>
+    <div class="inputs" style="grid-template-columns: 1fr auto"><input type="text" id="ignore-pattern" spellcheck="false" placeholder="Pre-Service Loop"><button class="b" id="btn-ignore-add">Add</button></div>
+    <label class="inline" style="margin-top:14px"><input type="checkbox" id="f-positional"> Match PCO-linked playlist entries by position when titles don't match</label>
+  </section>
 </div>
 
 <div id="tab-settings" class="hidden">
@@ -182,7 +206,6 @@ textarea { min-height: 90px; font-family: ui-monospace, SFMono-Regular, Menlo, m
     <fieldset><legend>Sync safety</legend>
       <div class="two">
         <label>Debounce (seconds)<input type="number" id="f-debounce" step="0.1" min="0"><span class="hint">ProPresenter must stay on an item this long before LIVE moves.</span></label>
-        <label>Max jump (items)<input type="number" id="f-maxjump" min="1"><span class="hint">Bigger moves wait for “Confirm big move”. Only counts plan items that have a ProPresenter slide; skipping the rest is expected.</span></label>
         <label>Resync every (seconds)<input type="number" id="f-resync" min="0"><span class="hint">0 = only when ProPresenter changes.</span></label>
         <label>Re-fetch plan every (seconds)<input type="number" id="f-refresh" min="0"></label>
       </div>
@@ -200,19 +223,15 @@ textarea { min-height: 90px; font-family: ui-monospace, SFMono-Regular, Menlo, m
       </div>
     </fieldset>
     <fieldset><legend>Matching</legend>
-      <div class="two">
-        <label>Never move LIVE for (one per line)<textarea id="f-ignore" spellcheck="false"></textarea><span class="hint">Exact names (case/punctuation ignored), or <code>regex:</code> patterns.</span></label>
-        <label>Aliases (ProPresenter name = PCO title)<textarea id="f-aliases" spellcheck="false" placeholder="Way Maker (Live) = Way Maker"></textarea></label>
-      </div>
-      <label class="inline"><input type="checkbox" id="f-positional"> Match PCO-linked playlist entries by position when titles don't match</label>
+      <div class="hint">Matching rules and the never-move list are on the <a href="#" id="goto-mapping">Mapping</a> tab, next to the live playlist: pick the right PCO item for any ProPresenter entry and save it as a rule.</div>
     </fieldset>
     <fieldset><legend>App</legend>
       <label class="inline"><input type="checkbox" id="f-autostart"> Start syncing when the app launches</label>
       <label>…starting in<select id="f-startmode">
+        <option value="auto">Auto-arm at service times (recommended)</option>
         <option value="dry">Dry-run (press Arm to move LIVE)</option>
-        <option value="auto">Auto-arm: arm around service times, disarm after</option>
         <option value="armed">Armed (moves LIVE without anyone pressing Arm)</option>
-      </select><span class="hint">Auto-arm arms itself from the lead time above before each service and disarms once the last one's time is up.</span></label>
+      </select><span class="hint">Starting a mode from the menu bar or the dashboard also sets this, so it sticks after a restart. Auto-arm arms itself before each service and disarms after the last one.</span></label>
       <div class="two">
         <label>Log level<select id="f-loglevel"><option>DEBUG</option><option>INFO</option><option>WARNING</option><option>ERROR</option></select></label>
         <label>Dashboard port<input type="number" id="f-webport" min="1024" max="65535"></label>
@@ -264,8 +283,9 @@ function render(s) {
   status = s;
   const mode = $("mode");
   if (!s.running) { mode.textContent = "STOPPED"; mode.className = "badge"; }
-  else if (s.armed) { mode.textContent = s.mode === "auto" ? "AUTO · ARMED" : "ARMED"; mode.className = "badge armed"; }
-  else { mode.textContent = s.mode === "auto" ? "AUTO · DRY-RUN" : "DRY-RUN"; mode.className = "badge dry"; }
+  else if (s.mode === "auto") { mode.textContent = "AUTO"; mode.className = "badge " + (s.armed ? "armed" : "auto-dry"); mode.title = s.armed ? "Auto-arm: armed for the service" : "Auto-arm: dry-run until the next service"; }
+  else if (s.armed) { mode.textContent = "ARMED"; mode.className = "badge armed"; mode.title = ""; }
+  else { mode.textContent = "DRY-RUN"; mode.className = "badge dry"; mode.title = ""; }
   const aa = s.autoArm, hm = (t) => new Date(t).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
   let autoText = "";
   if (s.running && s.mode === "auto" && aa) {
@@ -311,9 +331,8 @@ function render(s) {
   $("btn-auto").disabled = s.running && s.mode === "auto";
   $("btn-stop").disabled = !s.running;
   $("btn-pause").textContent = s.paused ? "Resume" : "Pause";
-  ["btn-pause", "btn-confirm", "btn-reload"].forEach((id) => $(id).disabled = s.state !== "running");
+  ["btn-pause", "btn-reload"].forEach((id) => $(id).disabled = s.state !== "running");
   document.querySelectorAll("[data-cmd]").forEach((b) => b.disabled = s.state !== "running");
-  $("btn-confirm").textContent = s.confirmPending ? "Big move allowed once" : "Confirm big move";
 
   const st = s.serviceTime || {};
   const nT = Math.max(times.length, 1);
@@ -344,7 +363,6 @@ async function cmd(c) {
 }
 $("btn-dry").onclick = async () => { try { toast((await api("POST", "/api/start", { mode: "dry" })).message); poll(); } catch (e) { toast(e.message); } };
 $("btn-auto").onclick = async () => {
-  if (!confirm("Auto-arm PCOSync?\n\nIt stays in dry-run until a service time comes up, then takes LIVE control and moves LIVE to follow ProPresenter. After the last service it gives LIVE control back.")) return;
   try { toast((await api("POST", "/api/start", { mode: "auto" })).message); poll(); } catch (e) { toast(e.message); }
 };
 $("btn-arm").onclick = async () => {
@@ -353,28 +371,117 @@ $("btn-arm").onclick = async () => {
 };
 $("btn-stop").onclick = async () => { try { $("btn-stop").disabled = true; toast((await api("POST", "/api/stop")).message); poll(); } catch (e) { toast(e.message); } };
 $("btn-pause").onclick = () => cmd(status && status.paused ? "resume" : "pause");
-$("btn-confirm").onclick = () => cmd("confirm");
 $("btn-reload").onclick = () => cmd("reload");
 document.querySelectorAll("[data-cmd]").forEach((b) => b.onclick = () => cmd(b.dataset.cmd));
 
 // Mapping
+let mapData = null;
+const plain = (s) => String(s || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+async function saveRule(body) {
+  try { const r = await api("POST", "/api/mapping/rule", body); toast(r.message); loadMapping(); }
+  catch (e) { toast(e.message); }
+}
+function ruleButton(label, body) {
+  const b = document.createElement("button");
+  b.className = "b mini"; b.type = "button"; b.textContent = label;
+  b.onclick = () => saveRule(body);
+  return b;
+}
+function showFix(tr, r, value) {
+  const next = tr.nextElementSibling;
+  if (next && next.classList.contains("fix")) next.remove();
+  tr.classList.toggle("changed", value !== tr.dataset.orig);
+  if (value === tr.dataset.orig) return;
+  const fix = document.createElement("tr");
+  fix.className = "fix";
+  const td = document.createElement("td");
+  td.colSpan = 4;
+  const row = document.createElement("div");
+  row.className = "row";
+  const same = plain(r.pattern).replace(/ /g, "") === plain(r.name).replace(/ /g, "");
+  if (value === "__ignore") {
+    row.append("Never move LIVE for ");
+    row.append(ruleButton("“" + r.name + "”", { pattern: r.name, ignore: true }));
+    if (!same) row.append(ruleButton("anything like “" + r.pattern + "”", { pattern: r.pattern, ignore: true }));
+  } else {
+    const it = mapData.items.find((i) => i.id === value);
+    if (!it) return;
+    row.append("Always match to " + it.ruleTarget + ": ");
+    if (!same) row.append(ruleButton("“" + r.name + "” only", { pattern: r.name, target: it.ruleTarget }));
+    const rb = ruleButton("Rule: “" + r.pattern + "” → " + it.ruleTarget, { pattern: r.pattern, target: it.ruleTarget });
+    rb.classList.add("primary");
+    rb.title = "Also matches next week's version of this name";
+    row.append(rb);
+  }
+  const cancel = document.createElement("button");
+  cancel.className = "b mini"; cancel.type = "button"; cancel.textContent = "Cancel";
+  cancel.onclick = () => { tr.querySelector("select").value = tr.dataset.orig; showFix(tr, r, tr.dataset.orig); };
+  row.append(cancel);
+  td.append(row);
+  fix.append(td);
+  tr.after(fix);
+}
 async function loadMapping() {
-  $("map-msg").textContent = "Loading…"; $("map-body").innerHTML = "";
+  $("map-msg").textContent = "Loading…";
   try {
     const m = await api("GET", "/api/mapping");
+    mapData = m;
     $("map-msg").textContent = m.message || ("ProPresenter playlist “" + m.playlist + "” → " + (m.planLabel || "PCO plan " + m.planId));
     const warns = m.rows.filter((r) => r.warning);
     $("map-warn").innerHTML = warns.map((r) => '<div class="banner warn">Check “' + esc(r.name) + "”: " + esc(r.warning) + "</div>").join("");
-    const conf = (r) => r.method === "none" || r.method === "ignored" || r.method === "header" ? "" : (r.score >= 0.95 ? " sure" : r.score >= 0.75 ? " likely" : " best guess");
-    $("map-body").innerHTML = m.rows.map((r) => "<tr><td>" + esc(r.index ?? "?") + (r.isPCO ? ' <span class="sub">pco</span>' : "") + "</td><td>" + esc(r.name) + "</td><td>" + esc(r.type) + "</td><td>" +
-      (r.target ? esc(r.target) + ' <span class="sub">#' + esc(r.sequence) + (r.alternatives && r.alternatives.length ? " or #" + r.alternatives.map(esc).join(", #") + " (next one ahead of LIVE)" : "") + "</span>" : '<span class="sub">— no move —</span>') +
-      '</td><td class="sub">' + esc(r.method) + esc(conf(r)) + ": " + esc(r.reason) + "</td></tr>").join("");
+    const conf = (r) => ["none", "ignored", "header", "rule"].includes(r.method) ? "" : (r.score >= 0.95 ? " sure" : r.score >= 0.75 ? " likely" : " best guess");
+    const opts = '<option value="">— no move —</option><option value="__ignore">Never move LIVE</option>' +
+      m.items.map((i) => '<option value="' + esc(i.id) + '">#' + esc(i.sequence) + " " + esc(i.title) + "</option>").join("");
+    const body = $("map-body");
+    body.innerHTML = "";
+    m.rows.forEach((r) => {
+      const tr = document.createElement("tr");
+      const header = r.type === "header";
+      const orig = r.method === "ignored" ? "__ignore" : (r.itemId || "");
+      tr.dataset.orig = orig;
+      tr.innerHTML = "<td>" + esc(r.index ?? "?") + (r.isPCO ? ' <span class="sub">pco</span>' : "") + "</td><td>" + (header ? '<span class="sub">' + esc(r.name) + " (header)</span>" : esc(r.name)) + "</td><td></td>" +
+        '<td class="sub">' + esc(r.method) + esc(conf(r)) + ": " + esc(r.reason) +
+        (r.alternatives && r.alternatives.length ? " · or #" + r.alternatives.map(esc).join(", #") + " (next one ahead of LIVE)" : "") + "</td>";
+      if (!header) {
+        const sel = document.createElement("select");
+        sel.innerHTML = opts;
+        sel.value = orig;
+        sel.onchange = () => showFix(tr, r, sel.value);
+        tr.children[2].append(sel);
+      }
+      body.append(tr);
+    });
     const un = m.unmatchedItems || [];
-    $("map-unmatched").innerHTML = '<h2>Plan items with no ProPresenter slide</h2><div class="sub">LIVE passes over these on its way to the next matched item.' + (un.length ? " If one should have a slide, rename it or add an alias." : "") + "</div>" +
+    $("map-unmatched").innerHTML = '<h2>Plan items with no ProPresenter slide</h2><div class="sub">LIVE passes over these on its way to the next matched item.' + (un.length ? " If one should have a slide, pick it in that slide's row above." : "") + "</div>" +
       (un.length ? "<ul>" + un.map((i) => "<li>#" + esc(i.sequence) + " " + esc(i.title) + "</li>").join("") + "</ul>" : '<div class="sub">None.</div>');
+    renderRules(m);
   } catch (e) { $("map-msg").textContent = e.message; }
 }
+function listRows(el, rows, cells, onRemove, empty) {
+  el.innerHTML = "";
+  rows.forEach((x) => {
+    const tr = document.createElement("tr");
+    tr.innerHTML = cells(x) + '<td class="act"></td>';
+    const b = document.createElement("button");
+    b.className = "b mini"; b.type = "button"; b.textContent = "Remove";
+    b.onclick = () => onRemove(x);
+    tr.lastChild.append(b);
+    el.append(tr);
+  });
+  if (!rows.length) el.innerHTML = '<tr><td class="sub">' + empty + "</td></tr>";
+}
+function renderRules(m) {
+  listRows($("rules-body"), m.rules || [], (x) => "<td><code>" + esc(x.pattern) + "</code></td><td>→ " + esc(x.target) + "</td>",
+    (x) => saveRule({ pattern: x.pattern, remove: true }), "No rules yet. Pick the right PCO item in a row above to add one.");
+  listRows($("ignore-body"), m.ignore || [], (x) => "<td><code>" + esc(x) + "</code></td>",
+    (x) => saveRule({ pattern: x, ignore: true, remove: true }), "Nothing ignored.");
+  $("f-positional").checked = !!m.positionalFallback;
+}
 $("btn-map").onclick = loadMapping;
+$("btn-rule-add").onclick = () => saveRule({ pattern: $("rule-pattern").value, target: $("rule-target").value });
+$("btn-ignore-add").onclick = () => saveRule({ pattern: $("ignore-pattern").value, ignore: true });
+$("f-positional").onchange = () => saveRule({ positionalFallback: $("f-positional").checked });
+$("goto-mapping").onclick = (e) => { e.preventDefault(); document.querySelector('nav button[data-tab="mapping"]').click(); };
 
 // Settings
 function fillSelect(sel, rows, value, keep) {
@@ -395,16 +502,13 @@ async function loadConfig() {
     $("f-host").value = c.propresenter.host; $("f-port").value = c.propresenter.port;
     $("f-poll").value = c.propresenter.pollInterval; $("f-timeout").value = c.propresenter.timeout;
     $("f-plfilter").value = c.sync.playlistNameContains;
-    $("f-debounce").value = c.sync.debounceSeconds; $("f-maxjump").value = c.sync.maxJump;
+    $("f-debounce").value = c.sync.debounceSeconds;
     $("f-resync").value = c.sync.resyncSeconds; $("f-refresh").value = c.sync.planRefreshSeconds;
     $("f-takeover").checked = c.sync.takeOver; $("f-release").checked = c.sync.releaseOnExit;
     $("f-autosvc").checked = c.sync.autoServiceTime; $("f-onlysvc").checked = c.sync.onlyDuringServices;
     $("f-lead").value = c.sync.serviceLeadMinutes; $("f-window").value = c.sync.serviceWindowMinutes;
     $("f-armlead").value = c.sync.autoArmLeadMinutes; $("f-enditem").value = c.sync.serviceEndItem;
-    $("f-ignore").value = c.match.ignore.join("\n");
-    $("f-aliases").value = Object.entries(c.match.aliases).map(([k, v]) => k + " = " + v).join("\n");
-    $("f-positional").checked = c.match.positionalFallback;
-    $("f-autostart").checked = c.app.autoStart; $("f-startmode").value = c.app.startMode || (c.app.startArmed ? "armed" : "dry"); $("f-loglevel").value = c.app.logLevel;
+    $("f-autostart").checked = c.app.autoStart; $("f-startmode").value = c.app.startMode || (c.app.startArmed ? "armed" : "auto"); $("f-loglevel").value = c.app.logLevel;
     $("f-webport").value = c.web.port; $("f-remote").checked = c.web.allowRemote; $("f-webpw").value = "";
     if (r.credentials.saved) { loadServiceTypes(true); }
   } catch (e) { toast(e.message); }
@@ -451,16 +555,13 @@ $("btn-test").onclick = async () => {
 $("cfg-form").onsubmit = async (e) => {
   e.preventDefault();
   const num = (id) => Number($(id).value);
-  const aliases = {};
-  $("f-aliases").value.split("\n").forEach((line) => { const i = line.indexOf("="); if (i > 0) { const k = line.slice(0, i).trim(), v = line.slice(i + 1).trim(); if (k && v) aliases[k] = v; } });
   const c = {
     pco: { serviceTypeId: $("f-st").value, plan: $("f-plan").value || "auto", serviceTypeIds: (config && config.pco.serviceTypeIds) || [] },
     propresenter: { host: $("f-host").value.trim(), port: num("f-port"), timeout: num("f-timeout"), pollInterval: num("f-poll") },
-    sync: { debounceSeconds: num("f-debounce"), maxJump: num("f-maxjump"), takeOver: $("f-takeover").checked, resyncSeconds: num("f-resync"),
+    sync: { debounceSeconds: num("f-debounce"), takeOver: $("f-takeover").checked, resyncSeconds: num("f-resync"),
             planRefreshSeconds: num("f-refresh"), playlistNameContains: $("f-plfilter").value.trim(), releaseOnExit: $("f-release").checked,
             autoServiceTime: $("f-autosvc").checked, onlyDuringServices: $("f-onlysvc").checked, serviceLeadMinutes: num("f-lead"), serviceWindowMinutes: num("f-window"),
             autoArmLeadMinutes: num("f-armlead"), serviceEndItem: $("f-enditem").value.trim() },
-    match: { ignore: $("f-ignore").value.split("\n").map((s) => s.trim()).filter(Boolean), aliases, positionalFallback: $("f-positional").checked },
     app: { autoStart: $("f-autostart").checked, startMode: $("f-startmode").value, startArmed: $("f-startmode").value === "armed", logLevel: $("f-loglevel").value },
     web: { port: num("f-webport"), allowRemote: $("f-remote").checked, password: $("f-webpw").value },
   };

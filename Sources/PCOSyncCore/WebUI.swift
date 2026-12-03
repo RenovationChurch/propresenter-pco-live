@@ -98,7 +98,7 @@ code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; background: va
 </head>
 <body>
 <header>
-  <h1>PCOSync</h1>
+  <h1>PCOSync</h1><span id="ver" class="sub"></span>
   <span id="mode" class="badge">…</span>
   <span id="state" class="state"></span>
   <nav>
@@ -281,6 +281,7 @@ document.querySelectorAll("nav button").forEach((b) => b.onclick = () => {
 
 function render(s) {
   status = s;
+  $("ver").textContent = s.version && s.version !== "dev" ? "v" + s.version : "";
   const mode = $("mode");
   if (!s.running) { mode.textContent = "STOPPED"; mode.className = "badge"; }
   else if (s.mode === "auto") { mode.textContent = "AUTO"; mode.className = "badge " + (s.armed ? "armed" : "auto-dry"); mode.title = s.armed ? "Auto-arm: armed for the service" : "Auto-arm: dry-run until the next service"; }

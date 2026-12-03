@@ -1,0 +1,86 @@
+name: Release
+
+# Builds the Mac app and attaches PCOSync.zip to a GitHub Release.
+# Start it from Actions › Release › Run workflow (enter a version like 1.2.0),
+# or push a tag like v1.2.0.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, e.g. 1.2.0"
+        required: true
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the version
+        id: v
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            V="${GITHUB_REF_NAME#v}"
+          else
+            V="${INPUT_VERSION#v}"
+          fi
+          if ! [[ "$V" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
+            echo "::error::Version must look like 1.2.0 (got '$V')"
+            exit 1
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "tag=v$V" >> "$GITHUB_OUTPUT"
+
+      - name: Test
+        run: swift test
+
+      - name: Build app (Apple Silicon + Intel)
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          UNIVERSAL: "1"
+        run: scripts/build-app.sh
+
+      - name: Smoke test
+        run: |
+          APP=build/PCOSync.app/Contents/MacOS/PCOSync
+          test "$("$APP" --version)" = "PCOSync ${{ steps.v.outputs.version }}"
+          "$APP" --headless --data-dir "$RUNNER_TEMP/pcosync" --port 18642 &
+          PID=$!
+          for i in $(seq 1 20); do curl -sf http://127.0.0.1:18642/api/status && break; sleep 0.5; done
+          curl -sf http://127.0.0.1:18642/ | grep -q "<title>PCOSync</title>"
+          kill $PID
+
+      - name: Zip
+        run: cd build && ditto -c -k --keepParent PCOSync.app PCOSync.zip
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          cat > notes.md <<'NOTES'
+          **Install:** download **PCOSync.zip**, unzip it, and drag **PCOSync** into Applications.
+
+          The first time you open it, macOS may say it can't verify the developer (the app isn't notarized by Apple). Click **Done**, then go to **System Settings › Privacy & Security**, scroll down and click **Open Anyway**. You only need to do this once per version.
+
+          **Updating:** quit PCOSync from its menu-bar icon, replace the app in Applications, and open it again. Your settings and Planning Center credentials are kept.
+          NOTES
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" build/PCOSync.zip --clobber
+          else
+            gh release create "$TAG" build/PCOSync.zip --target "$GITHUB_SHA" \
+              --title "PCOSync $TAG" --notes-file notes.md --generate-notes
+          fi

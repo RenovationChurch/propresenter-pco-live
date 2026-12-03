@@ -20,24 +20,25 @@ It doesn't blindly press "next". Each time ProPresenter settles on a playlist it
 
 ## Install (on the ProPresenter Mac)
 
-You need macOS 13 or newer and Apple's Command Line Tools. You don't need the full Xcode app or an Apple developer account.
+You need macOS 13 or newer (Apple Silicon or Intel).
 
-1. **Command Line Tools** (skip if you already have them):
-   ```sh
-   xcode-select --install
-   ```
-2. **Get the code, build and install:**
-   ```sh
-   git clone https://github.com/RenovationChurch/propresenter-pco-live.git
-   cd propresenter-pco-live
-   scripts/install.sh
-   ```
-   This builds `PCOSync.app`, copies it to `/Applications` and starts it. An icon appears in the menu bar, and the dashboard opens in your browser on first run.
+1. Download **PCOSync.zip** from the [latest release](https://github.com/RenovationChurch/propresenter-pco-live/releases/latest), unzip it, and drag **PCOSync** into **Applications**.
+2. Open it. The first time, macOS may say it can't verify the developer (the app isn't notarized by Apple): click **Done**, then **System Settings › Privacy & Security**, scroll down and click **Open Anyway**. An icon appears in the menu bar, and the dashboard opens in your browser.
 3. **Start at login:** click the menu-bar icon › **Open at Login**.
 
-To update later, run `git pull && scripts/install.sh`.
+**Updating:** quit PCOSync from its menu-bar icon, replace the app in Applications with the new download, and open it again. Settings and credentials are kept. The dashboard header and the log show the version.
 
-**Alternative: download a prebuilt app.** Every push builds `PCOSync.app` on GitHub Actions ("macOS build" workflow › *PCOSync-app* artifact). It isn't notarized. After unzipping, run `xattr -dr com.apple.quarantine PCOSync.app` (or right-click › Open) before the first launch.
+**Build it yourself instead:** install Apple's Command Line Tools (`xcode-select --install`), then:
+```sh
+git clone https://github.com/RenovationChurch/propresenter-pco-live.git
+cd propresenter-pco-live
+scripts/install.sh
+```
+This builds `PCOSync.app`, copies it to `/Applications` and starts it. To update, run `git pull && scripts/install.sh`.
+
+### Publishing a release
+
+On GitHub: **Actions › Release › Run workflow**, enter the new version (e.g. `1.2.0`), and run it. In about 10 minutes the release appears under **Releases** with `PCOSync.zip` attached (one app for Apple Silicon and Intel). It runs the tests first and won't publish if they fail. Pushing a tag like `v1.2.0` does the same.
 
 ## First-time setup (in the dashboard)
 

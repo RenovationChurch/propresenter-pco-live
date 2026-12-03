@@ -14,7 +14,8 @@ import PCOSyncCore
 import Glibc
 #endif
 
-let appVersion = "1.0.0"
+/// From the app bundle's Info.plist (stamped by scripts/build-app.sh).
+let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "dev"
 
 signal(SIGPIPE, SIG_IGN)
 

@@ -55,25 +55,27 @@ Open the service playlist in ProPresenter and click any item in it. Then open th
 
 Every item that should move LIVE should show a PCO item, with how sure the match is (*sure*, *likely* or *best guess*). Anything that shouldn't (loops, announcement slides, backups) should show `— no move —` or `Never move LIVE`. Below the table, **Plan items with no ProPresenter slide** lists what LIVE will pass over. Yellow banners flag things to double-check, like "ProPresenter says Week 3 but the plan says Week 4".
 
-**To fix a match, pick the right PCO item in that row.** PCOSync offers to save it as a rule:
+**To fix a match, pick the right PCO item in that row.** Then choose how long it should last:
 
-- **Rule** (the blue button) also catches next week's version of the name. It drops 16x9/4:3 tags and turns numbers into `#`, and the PCO side leaves off " - Person". Picking MESSAGE for "Gospel of John - Week 8 (Message) 16X9" saves `gospel of john week # message → MESSAGE`, which matches Week 9 with a new speaker too.
+- **Just this plan** (the blue button) uses that match for this plan only. No rule is saved, and next week's plan matches as usual. It points at the exact plan item you picked, so it can tell two copies of the same song apart. These picks show under **Picks for this plan only**, where you can remove them. They win over rules. Choosing **Never move LIVE** then **Just this plan** skips that slide for this plan only.
+- **Rule** also catches next week's version of the name. It drops 16x9/4:3 tags and turns numbers into `#`, and the PCO side leaves off " - Person". Picking MESSAGE for "Gospel of John - Week 8 (Message) 16X9" saves `gospel of john week # message → MESSAGE`, which matches Week 9 with a new speaker too.
 - **"…" only** saves the exact name.
 - Picking **Never move LIVE** adds the name (or the rule) to the never-move list.
 
-Rules take effect immediately, even mid-service. The **Matching rules** and **Never move LIVE for** lists under the table show what's saved; you can remove entries or type new ones. In a rule's ProPresenter name, `#` is any number and `*` is any words; the never-move list also takes `regex:` patterns.
+Picks and rules take effect immediately, even mid-service. The **Matching rules** and **Never move LIVE for** lists under the table show what's saved; you can remove entries or type new ones. In a rule's ProPresenter name, `#` is any number and `*` is any words; the never-move list also takes `regex:` patterns.
 
 How matching works, in order:
-1. **Ignore list:** never moves LIVE.
-2. **Headers:** never move LIVE.
-3. **Rules:** your ProPresenter-name → PCO-title rules from the Mapping tab. Always win. An exact name beats a wildcard rule.
-4. **Best guess:** each playlist entry is compared with each plan item:
+1. **Picks for this plan only:** from the Mapping tab. Always win.
+2. **Ignore list:** never moves LIVE.
+3. **Headers:** never move LIVE.
+4. **Rules:** your ProPresenter-name → PCO-title rules from the Mapping tab. Win over everything below. An exact name beats a wildcard rule.
+5. **Best guess:** each playlist entry is compared with each plan item:
    - **Title.** Case, punctuation, accents, plurals, `&`/`and` and aspect-ratio tags ("Closing 16X9") are ignored. The person after a dash is ignored too ("Baptisms" = "BAPTISMS - Joey"), joined words count ("Pre-roll" = "PREROLL SLIDES"), and one name may contain the other ("Bumper" = "SERMON BUMPER", "Closing" = "HOST CLOSING - Jon").
    - **Description.** Most words of the name appear at the top of the item's description in PCO ("Gospel of John - Week 3" = "MESSAGE - Jon", described "Gospel of John Week 4").
    - **Position.** For playlists ProPresenter built from the PCO plan: the Nth PCO-linked entry = the Nth plan item, when the counts agree.
 
    Then the whole playlist is lined up against the whole plan **in order**. That's what keeps repeated songs straight: the 1st "What A Worthy Name" in the playlist goes to the one before the baptisms, the 2nd to the one after. Entries you add by hand in between don't throw anything off. Two entries side by side for one plan item ("Closing" and "Closing 16X9") both match it.
-5. **A song used twice but in the playlist once:** LIVE goes to the next copy ahead of where it is, so the same slide works for the opener and the closer.
+6. **A song used twice but in the playlist once:** LIVE goes to the next copy ahead of where it is, so the same slide works for the opener and the closer.
 
 ## Running it
 
@@ -95,22 +97,23 @@ The menu-bar icon shows the state at a glance. It's the Planning Center Services
 
 ### End of service
 
-Settings › Service times › **A service ends at this PCO item** (default `DISMISSAL`) names the plan item that ends a service. Case and punctuation are ignored, and "DISMISSAL - Jon" counts too. Once LIVE reaches it during a service:
+Settings › Service times › **A service ends at this PCO item** (default `DISMISSAL`) names the plan item that ends a service. Case and punctuation are ignored, and "DISMISSAL - Jon" counts too. To allow other names, separate them with commas (`DISMISSAL, BENEDICTION`). If the plan has none of them, **the plan's last item** ends the service. Once LIVE reaches it during a service:
 
 - When armed, LIVE steps straight past it, so DISMISSAL records no time and PCO shows when the service really ended. Between services LIVE waits at the next service's start (after the last one, it finishes). If PCO won't move past it, LIVE stays on it.
+- With **Auto-arm**, it then gives LIVE control back and goes to dry-run until 5 minutes before the next service, just like before the first one.
 - That service is over. Cues after it don't move LIVE until the next service's lead time ("A service starts this many minutes early", 20 min by default). Then the next cue starts the next service.
 - After the **last** service, nothing moves LIVE, and Auto-arm disarms right away.
 - A DISMISSAL left over in LIVE from a rehearsal doesn't count: LIVE has to arrive there after the service's start time. A run-through that ends on DISMISSAL in the preroll never ends the service.
 
-If the plan has no item by that name, the log says so and services end by the clock. Leave the setting empty to always end by the clock.
+Leave the setting empty to end services by the clock only.
 
 ### Auto-arm
 
 With **Auto-arm**, nobody has to press Arm on Sunday:
 
 - It runs in dry-run until **5 minutes before** the first service time (Settings › Service times › "Auto-arm this many minutes before a service"). Then it arms and takes LIVE control. If the countdown was cued in the preroll, LIVE catches up to it; a slide left up from the run-through is ignored until the next cue.
-- It stays armed between services on the same day (9:00 and 10:50), so it doesn't hand LIVE control back and take it again. The end-of-service item keeps the next service from starting early.
-- When LIVE reaches the **end-of-service item** in the last service (see below), it gives LIVE control back and goes back to dry-run. If that item never comes up, it does this 3 hours after the last service time starts ("A service can run this many minutes"). The dashboard says when it will next arm or disarm. **AUTO** shows in the header and the menu bar, red while armed.
+- When LIVE reaches the **end-of-service item** (see below), it gives LIVE control back and goes back to dry-run, then arms again 5 minutes before the next service (10:45 for a 10:50). Nothing is armed or recording between services.
+- If the end item never comes up, a service stays armed until 3 hours after it starts ("A service can run this many minutes"), or straight into the next service if that comes first. The dashboard says when it will next arm or disarm. **AUTO** shows in the header and the menu bar, red while armed.
 - Services on different days (Saturday night and Sunday morning, Christmas Eve) arm and disarm separately.
 - A plan with no service times in PCO never auto-arms. The dashboard says so; press **Arm** if you need it.
 - If you **Pause** before it arms, it stays paused after arming.

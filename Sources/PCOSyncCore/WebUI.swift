@@ -150,11 +150,16 @@ code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; background: va
 
 <div id="tab-mapping" class="hidden">
   <div class="row"><button class="b primary" id="btn-map">Refresh</button>
-    <span class="sub">Click an item in the service playlist in ProPresenter first. To fix a match, pick the right PCO item in its row.</span></div>
+    <span class="sub">Click an item in the service playlist in ProPresenter first. To fix a match, pick the right PCO item in its row, then choose “Just this plan” or save a rule.</span></div>
   <div id="map-msg" class="sub" style="margin:10px 0"></div>
   <div id="map-warn"></div>
   <div class="table-wrap card"><table><thead><tr><th>#</th><th>ProPresenter item</th><th>→ PCO item</th><th>How</th></tr></thead><tbody id="map-body"></tbody></table></div>
   <div id="map-unmatched" class="card" style="margin-top:12px"></div>
+  <section class="card">
+    <h2>Picks for this plan only</h2>
+    <div class="sub">Matches you picked for this plan. They win over rules, and they don't carry over to other plans.</div>
+    <div class="table-wrap"><table><tbody id="picks-body"></tbody></table></div>
+  </section>
   <section class="card">
     <h2>Matching rules</h2>
     <div class="sub">A rule always wins over automatic matching. In a ProPresenter name, <code>#</code> stands for any number and <code>*</code> for any words; case, punctuation and 16x9/4:3 tags are ignored. Leave “ - Person” off the PCO title so the rule still works when the speaker changes.</div>
@@ -219,7 +224,7 @@ code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; background: va
         <label>A service starts this many minutes early<input type="number" id="f-lead" min="0"><span class="hint">Covers preroll and countdown.</span></label>
         <label>A service can run this many minutes<input type="number" id="f-window" min="30"><span class="hint">Counted from its start time.</span></label>
         <label>Auto-arm this many minutes before a service<input type="number" id="f-armlead" min="0"><span class="hint">Only used in Auto-arm mode.</span></label>
-        <label>A service ends at this PCO item<input type="text" id="f-enditem" spellcheck="false" placeholder="DISMISSAL"><span class="hint">When LIVE reaches it, that service is over and LIVE steps straight past it, so it records no time. The next cue goes to the next service, and after the last one Auto-arm disarms. Case and punctuation ignored. Leave empty to end by the clock only.</span></label>
+        <label>A service ends at this PCO item<input type="text" id="f-enditem" spellcheck="false" placeholder="DISMISSAL"><span class="hint">When LIVE reaches it, that service is over: LIVE steps straight past it, so it records no time, and Auto-arm gives LIVE control back until 5 minutes before the next service. Several names may be separated by commas; if the plan has none of them, its last item ends the service. Case and punctuation ignored. Leave empty to end by the clock only.</span></label>
       </div>
     </fieldset>
     <fieldset><legend>Matching</legend>
@@ -388,6 +393,13 @@ function ruleButton(label, body) {
   b.onclick = () => saveRule(body);
   return b;
 }
+function onceButton(r, value) {
+  const it = mapData.items.find((i) => i.id === value);
+  const b = ruleButton("Just this plan", { once: true, planId: mapData.planId, name: r.name, itemId: it ? it.id : "", title: it ? it.title : "" });
+  b.classList.add("primary");
+  b.title = "Use this match for this plan only. No rule is saved.";
+  return b;
+}
 function showFix(tr, r, value) {
   const next = tr.nextElementSibling;
   if (next && next.classList.contains("fix")) next.remove();
@@ -401,16 +413,17 @@ function showFix(tr, r, value) {
   row.className = "row";
   const same = plain(r.pattern).replace(/ /g, "") === plain(r.name).replace(/ /g, "");
   if (value === "__ignore") {
-    row.append("Never move LIVE for ");
+    row.append(onceButton(r, ""));
+    row.append(" or always: never move LIVE for ");
     row.append(ruleButton("“" + r.name + "”", { pattern: r.name, ignore: true }));
     if (!same) row.append(ruleButton("anything like “" + r.pattern + "”", { pattern: r.pattern, ignore: true }));
   } else {
     const it = mapData.items.find((i) => i.id === value);
     if (!it) return;
-    row.append("Always match to " + it.ruleTarget + ": ");
+    row.append(onceButton(r, value));
+    row.append(" or always match to " + it.ruleTarget + ": ");
     if (!same) row.append(ruleButton("“" + r.name + "” only", { pattern: r.name, target: it.ruleTarget }));
     const rb = ruleButton("Rule: “" + r.pattern + "” → " + it.ruleTarget, { pattern: r.pattern, target: it.ruleTarget });
-    rb.classList.add("primary");
     rb.title = "Also matches next week's version of this name";
     row.append(rb);
   }
@@ -430,7 +443,7 @@ async function loadMapping() {
     $("map-msg").textContent = m.message || ("ProPresenter playlist “" + m.playlist + "” → " + (m.planLabel || "PCO plan " + m.planId));
     const warns = m.rows.filter((r) => r.warning);
     $("map-warn").innerHTML = warns.map((r) => '<div class="banner warn">Check “' + esc(r.name) + "”: " + esc(r.warning) + "</div>").join("");
-    const conf = (r) => ["none", "ignored", "header", "rule"].includes(r.method) ? "" : (r.score >= 0.95 ? " sure" : r.score >= 0.75 ? " likely" : " best guess");
+    const conf = (r) => ["none", "ignored", "header", "rule", "plan"].includes(r.method) ? "" : (r.score >= 0.95 ? " sure" : r.score >= 0.75 ? " likely" : " best guess");
     const opts = '<option value="">— no move —</option><option value="__ignore">Never move LIVE</option>' +
       m.items.map((i) => '<option value="' + esc(i.id) + '">#' + esc(i.sequence) + " " + esc(i.title) + "</option>").join("");
     const body = $("map-body");
@@ -438,7 +451,7 @@ async function loadMapping() {
     m.rows.forEach((r) => {
       const tr = document.createElement("tr");
       const header = r.type === "header";
-      const orig = r.method === "ignored" ? "__ignore" : (r.itemId || "");
+      const orig = r.method === "ignored" || (r.method === "plan" && !r.itemId) ? "__ignore" : (r.itemId || "");
       tr.dataset.orig = orig;
       tr.innerHTML = "<td>" + esc(r.index ?? "?") + (r.isPCO ? ' <span class="sub">pco</span>' : "") + "</td><td>" + (header ? '<span class="sub">' + esc(r.name) + " (header)</span>" : esc(r.name)) + "</td><td></td>" +
         '<td class="sub">' + esc(r.method) + esc(conf(r)) + ": " + esc(r.reason) +
@@ -472,6 +485,8 @@ function listRows(el, rows, cells, onRemove, empty) {
   if (!rows.length) el.innerHTML = '<tr><td class="sub">' + empty + "</td></tr>";
 }
 function renderRules(m) {
+  listRows($("picks-body"), m.planMatches || [], (x) => "<td>" + esc(x.name) + "</td><td>→ " + (x.itemId ? esc(x.title) : "never move LIVE") + "</td>",
+    (x) => saveRule({ once: true, remove: true, planId: m.planId, name: x.name }), "None. Pick a PCO item in a row above and choose “Just this plan”.");
   listRows($("rules-body"), m.rules || [], (x) => "<td><code>" + esc(x.pattern) + "</code></td><td>→ " + esc(x.target) + "</td>",
     (x) => saveRule({ pattern: x.pattern, remove: true }), "No rules yet. Pick the right PCO item in a row above to add one.");
   listRows($("ignore-body"), m.ignore || [], (x) => "<td><code>" + esc(x) + "</code></td>",

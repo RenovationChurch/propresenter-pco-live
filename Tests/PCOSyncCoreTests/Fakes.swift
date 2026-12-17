@@ -59,6 +59,9 @@ final class FakePCO {
     ]
     var skipHeaders: Bool
     var serviceMarkers: Bool  // a "service start" stop before each service's items
+    /// go_to_next on the very last item finishes LIVE (no current item).
+    /// Not yet confirmed against real PCO; off = LIVE stays put.
+    var finishPastLast = false
     var controller: String?
     var cursor: Int?  // index into slots, nil = not started
     var failQueue: [Failure] = []
@@ -95,6 +98,10 @@ final class FakePCO {
         var pos = cursor ?? -1
         while true {
             pos += delta
+            if pos >= s.count && finishPastLast {
+                cursor = nil
+                return
+            }
             if pos < 0 || pos >= s.count { return }  // at an end: no movement
             if !(skipHeaders && s[pos].1?.itemType == "header") {
                 cursor = pos

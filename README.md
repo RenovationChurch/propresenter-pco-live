@@ -97,6 +97,7 @@ The menu-bar icon shows the state at a glance. It's the Planning Center Services
 
 Settings › Service times › **A service ends at this PCO item** (default `DISMISSAL`) names the plan item that ends a service. Case and punctuation are ignored, and "DISMISSAL - Jon" counts too. Once LIVE reaches it during a service:
 
+- When armed, LIVE steps straight past it, so DISMISSAL records no time and PCO shows when the service really ended. Between services LIVE waits at the next service's start (after the last one, it finishes). If PCO won't move past it, LIVE stays on it.
 - That service is over. Cues after it don't move LIVE until the next service's lead time ("A service starts this many minutes early", 20 min by default). Then the next cue starts the next service.
 - After the **last** service, nothing moves LIVE, and Auto-arm disarms right away.
 - A DISMISSAL left over in LIVE from a rehearsal doesn't count: LIVE has to arrive there after the service's start time. A run-through that ends on DISMISSAL in the preroll never ends the service.

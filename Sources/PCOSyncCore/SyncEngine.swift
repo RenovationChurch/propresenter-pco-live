@@ -29,9 +29,12 @@
 // record times.
 //
 // End of service: once LIVE reaches the plan item named `serviceEndItem`
-// ("DISMISSAL") during a service, that service is over. Later cues go to the
-// next service once its lead time has started, and are ignored before that.
-// After the last service ends nothing moves, and auto-arm disarms.
+// ("DISMISSAL") during a service, that service is over. Armed, LIVE is then
+// stepped straight past it, out of that service, so the end item records no
+// time and PCO shows when the service actually ended (otherwise DISMISSAL ran
+// until the next service started). Later cues go to the next service once its
+// lead time has started, and are ignored before that. After the last service
+// ends nothing moves, and auto-arm disarms.
 //
 // Starting up: whatever ProPresenter already shows when an engine starts
 // (app launch, auto-arm, a new plan) may be left over from a run-through. It
@@ -203,6 +206,8 @@ public final class SyncEngine {
     /// is seen *arriving* at its end item, never from where it was at start
     /// (it may still be on DISMISSAL from a rehearsal).
     var lastSeenPos: Int??
+    /// The ended service time we last tried to step LIVE out of (only once each).
+    var finishTried: Int?
     // Dry-run only: (real LIVE slot when simulated, simulated slot). Lets a
     // dry-run behave as if earlier moves had happened.
     var simulated: (Int, Int)?
@@ -420,6 +425,12 @@ public final class SyncEngine {
         if let prev = lastSeenPos, prev != cur { noteEnded(cur) }
         lastSeenPos = .some(cur)
         if let over = serviceOverReason(live) {
+            // LIVE may still be sitting on the end item (an earlier step past it
+            // failed, or the engine was swapped by auto-arm): end it now.
+            if finishService() {
+                liveItem = itemsById[lastLive?.currentItemId ?? ""]
+                note = lastLive.map { liveNote($0, position($0)) } ?? note
+            }
             return Decision("skip", over, ppName: name, target: matched, liveItem: liveItem, liveNote: note)
         }
         var curI = cur ?? -1
@@ -463,19 +474,26 @@ public final class SyncEngine {
 
         if !armed {
             simulated = (cur ?? -1, tgt)
+            let endedBefore = endedRank
             noteEnded(tgt)
             let ctrlNote = ["none": "; would take control", "other": "; would TAKE OVER control"][ctrl] ?? ""
             let timeNote = outside ? "; armed would not move now: not near a service time" : ""
+            let endNote = endedRank != endedBefore ? "; would then step past it to end the service" : ""
             base.action = "dry_run"
-            base.reason = "would move \(direction) \(steps) item(s) [\(result.method)]\(ctrlNote)\(timeNote)"
+            base.reason = "would move \(direction) \(steps) item(s) [\(result.method)]\(ctrlNote)\(timeNote)\(endNote)"
             return base
         }
 
-        let d = move(live, curI, tgt, ctrl, base)
+        var d = move(live, curI, tgt, ctrl, base)
         if let l = lastLive {
             let p = position(l)
             noteEnded(p)
             lastSeenPos = .some(p)
+        }
+        if d.action == "moved" && finishService() {
+            d.reason += "; stepped past it to end the service"
+            d.liveItem = itemsById[lastLive?.currentItemId ?? ""]
+            d.liveNote = lastLive.map { liveNote($0, position($0)) } ?? ""
         }
         return d
     }
@@ -618,8 +636,18 @@ public final class SyncEngine {
     /// Why nothing should move because the service LIVE is in has ended, or
     /// nil if the cue may go ahead (possibly into the next service).
     func serviceOverReason(_ live: LiveState) -> String? {
-        guard selectedPt == nil, let e = endedRank, effectivePt(live) <= e else { return nil }
+        guard selectedPt == nil, let e = endedRank else { return nil }
+        let rank = effectivePt(live)
         let next = e + 1
+        // LIVE was stepped past the end item into the next service's start:
+        // it waits there until that service's lead time.
+        if rank == next {
+            if (clockRank() ?? -1) < next {
+                return "service \(e + 1) is over; service \(next + 1)\(ptLabel(next)) hasn't started yet"
+            }
+            return nil
+        }
+        guard rank <= e else { return nil }
         if next >= max(planTimes.count, 1) {
             return "the last service is over ('\(settings.serviceEndItem)' reached); LIVE not moved"
         }
@@ -630,6 +658,51 @@ public final class SyncEngine {
             return "service \(e + 1) is over; service \(next + 1)\(ptLabel(next)) hasn't started yet"
         }
         return nil
+    }
+
+    /// LIVE is on (or past) the end item of a service that's over: step it
+    /// forward until it leaves that service (normally one step, to the next
+    /// service's start, or past the end of the plan after the last service),
+    /// so the end item records no time. Armed and holding control only; tried
+    /// once per service. True if LIVE left the service.
+    @discardableResult
+    func finishService() -> Bool {
+        guard armed, let e = endedRank, finishTried != e, var live = lastLive,
+              controlSituation(live) == "me" else { return false }
+        func stillIn(_ l: LiveState) -> Bool {
+            guard let p = position(l) else { return false }
+            return (ptRank[slots[p].planTimeId] ?? 0) == e && slots[p].item != nil
+        }
+        // Only from the end item (or after it): never walk through the service.
+        guard stillIn(live), let p = position(live),
+              let endSlot = slots.firstIndex(where: { (ptRank[$0.planTimeId] ?? 0) == e && $0.item.map(isEndItem) == true }),
+              p >= endSlot else { return false }
+        finishTried = e
+        let endTitle = items.first(where: isEndItem)?.title ?? settings.serviceEndItem
+        let limit = slots.filter { (ptRank[$0.planTimeId] ?? 0) == e && $0.item?.isHeader == false }.count + 2
+        do {
+            for _ in 0..<limit {
+                let before = position(live)
+                try pco.goToNextItem(st, plan)
+                live = try pco.liveState(st, plan)
+                lastLive = live
+                let pos = position(live)
+                lastSeenPos = .some(pos)
+                if !stillIn(live) {
+                    let total = max(planTimes.count, 1)
+                    log?.info("Service time \(e + 1) of \(total)\(ptLabel(e)) ended: stepped LIVE past '\(endTitle)'")
+                    return true
+                }
+                if pos == before {
+                    log?.info("LIVE stays on '\(endTitle)': it is the last item, and PCO didn't move past it")
+                    return false
+                }
+            }
+            log?.warning("Could not step LIVE out of service time \(e + 1)")
+        } catch {
+            log?.warning("Could not step LIVE past '\(endTitle)': \(error)")
+        }
+        return false
     }
 
     // MARK: writes

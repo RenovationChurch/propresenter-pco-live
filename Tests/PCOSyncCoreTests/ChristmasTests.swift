@@ -70,20 +70,23 @@ final class ChristmasTests: XCTestCase {
         XCTAssertEqual(h.engine.endedRank, 0)
         XCTAssertEqual(h.livePt, "pt23b")  // waiting at the 7 pm start
         XCTAssertNil(h.liveId)
+        // Auto-arm disarms now and arms again at 6:55 pm.
+        var w = h.engine.serviceWindow()
+        XCTAssertFalse(w.open)
+        XCTAssertEqual(w.nextChange, iso("2026-12-23T23:55:00Z"))
 
         h.clock.wall = iso("2026-12-23T23:20:00Z")  // 6:20 pm: run-through doesn't touch LIVE
         let writes = h.pcoFake.writes.count
         XCTAssertEqual(h.fireAt(4).action, "skip")
         XCTAssertEqual(h.pcoFake.writes.count, writes)
 
-        runService(h, "pt23b", "2026-12-23T23:45:00Z", "7pm")
+        runService(h, "pt23b", "2026-12-23T23:56:00Z", "7pm")
         XCTAssertEqual(h.engine.endedRank, 1)
         XCTAssertFalse(h.engine.allServicesEnded)
         XCTAssertEqual(h.livePt, "pt24a")  // overnight at the Dec 24 1 pm start, not on DISMISSAL
 
-        // Dec 23 window closes 10 pm; Dec 24 arms at 12:55 pm.
-        h.clock.wall = iso("2026-12-24T03:01:00Z")
-        let w = h.engine.serviceWindow()
+        // Off right after the 7 pm service; Dec 24 arms at 12:55 pm.
+        w = h.engine.serviceWindow()
         XCTAssertFalse(w.open)
         XCTAssertEqual(w.nextChange, iso("2026-12-24T17:55:00Z"))
 
@@ -96,8 +99,10 @@ final class ChristmasTests: XCTestCase {
         _ = h2.engine.tick(); h2.clock.advance(1.5); _ = h2.engine.tick()
         XCTAssertTrue(h2.pcoFake.writes.isEmpty)
         runService(h2, "pt24a", "2026-12-24T17:56:00Z", "1pm")
-        runService(h2, "pt24b", "2026-12-24T19:45:00Z", "3pm")
-        runService(h2, "pt24c", "2026-12-24T21:45:00Z", "5pm")
+        XCTAssertEqual(h2.engine.serviceWindow().nextChange, iso("2026-12-24T19:55:00Z"))
+        runService(h2, "pt24b", "2026-12-24T19:56:00Z", "3pm")
+        XCTAssertEqual(h2.engine.serviceWindow().nextChange, iso("2026-12-24T21:55:00Z"))
+        runService(h2, "pt24c", "2026-12-24T21:56:00Z", "5pm")
         XCTAssertNil(h2.pcoFake.cursor)
         XCTAssertTrue(h2.engine.allServicesEnded)
         XCTAssertFalse(h2.engine.serviceWindow().open)  // auto-arm disarms right away

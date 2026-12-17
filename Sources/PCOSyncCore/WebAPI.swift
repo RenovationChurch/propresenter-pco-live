@@ -266,8 +266,11 @@ public final class WebAPI {
             try store.save(cfg)
             return .json(["ok": true, "message": pos ? "Matching PCO-linked entries by position." : "No longer matching by position."])
         }
+        if obj["once"] as? Bool == true { return try savePlanMatch(obj, cfg) }
         if pattern.isEmpty { return error(400, "pattern missing") }
         let key = ruleKey(pattern)
+        // A saved rule or never-move entry replaces a one-off pick for the same name.
+        if !remove { cfg.match.planMatches.removeAll { normalize($0.name) == normalize(pattern) } }
         let message: String
         if ignore {
             cfg.match.ignore.removeAll { ruleKey($0) == key }
@@ -298,6 +301,36 @@ public final class WebAPI {
         return .json(["ok": true, "message": message, "match": try JSONSerialization.jsonObject(with: JSONEncoder().encode(cfg.match))])
     }
 
+    /// A pick for the current plan only: no rule is saved. Only the picks of
+    /// the last few plans are kept, so they don't pile up.
+    func savePlanMatch(_ obj: JSONObject, _ current: AppConfig) throws -> HTTPResponse {
+        var cfg = current
+        let planId = (obj["planId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = (obj["name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let itemId = (obj["itemId"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = (obj["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let remove = obj["remove"] as? Bool == true
+        if planId.isEmpty || name.isEmpty { return error(400, "plan or ProPresenter name missing") }
+        cfg.match.planMatches.removeAll { $0.planId == planId && normalize($0.name) == normalize(name) }
+        let message: String
+        if remove {
+            message = "Removed the pick for “\(name)” in this plan."
+        } else {
+            cfg.match.planMatches.append(PlanMatch(planId: planId, name: name, itemId: itemId))
+            message = itemId.isEmpty ? "LIVE won't move for “\(name)” in this plan."
+                                     : "“\(name)” → \(title.isEmpty ? "that item" : title), for this plan only."
+            var recent: [String] = []
+            for m in cfg.match.planMatches.reversed() where !recent.contains(m.planId) { recent.append(m.planId) }
+            let keep = Set(recent.prefix(Self.planMatchPlansKept))
+            cfg.match.planMatches.removeAll { !keep.contains($0.planId) }
+        }
+        try store.save(cfg)
+        log.info("Mapping: \(message)")
+        return .json(["ok": true, "message": message])
+    }
+
+    static let planMatchPlansKept = 5
+
     /// Two rule patterns are the same rule if they read the same.
     func ruleKey(_ p: String) -> String {
         p.lowercased().split(whereSeparator: \.isWhitespace).map { w in
@@ -312,7 +345,7 @@ public final class WebAPI {
         let ref = try pco.resolvePlan(cfg.pco, now: service.now(), windowMinutes: cfg.sync.serviceWindowMinutes,
                                       leadMinutes: cfg.sync.serviceLeadMinutes)
         let items = try pco.planItems(ref.serviceTypeId, ref.planId)
-        let matcher = Matcher(items, cfg.match)
+        let matcher = Matcher(items, cfg.match, planId: ref.planId)
         // Plan items to choose from, with the title a rule should use: without
         // " - Person" when that's still unique, so it outlasts this week.
         let targets = items.filter { !$0.isHeader }
@@ -324,7 +357,11 @@ public final class WebAPI {
             return ["id": i.id, "title": i.title, "sequence": i.sequence, "ruleTarget": ruleTitle]
         }
         let rules: [JSONObject] = cfg.match.aliases.sorted { $0.key.lowercased() < $1.key.lowercased() }.map { ["pattern": $0.key, "target": $0.value] }
-        var out: JSONObject = ["planId": ref.planId, "planLabel": ref.label, "items": choices, "rules": rules,
+        let titles = Dictionary(items.map { ($0.id, $0.title) }, uniquingKeysWith: { a, _ in a })
+        let picks: [JSONObject] = cfg.match.planMatches.filter { $0.planId == ref.planId }.map {
+            ["name": $0.name, "itemId": $0.itemId, "title": $0.itemId.isEmpty ? "" : (titles[$0.itemId] ?? "(no longer in the plan)")]
+        }
+        var out: JSONObject = ["planId": ref.planId, "planLabel": ref.label, "items": choices, "rules": rules, "planMatches": picks,
                                "ignore": cfg.match.ignore, "positionalFallback": cfg.match.positionalFallback]
         let pp = ppClient()
         let active: PPActive

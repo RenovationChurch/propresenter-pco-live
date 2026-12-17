@@ -113,10 +113,16 @@ final class Nov29Tests: XCTestCase {
         XCTAssertEqual(h.liveId, "count")
     }
 
-    func testStaysArmedBetweenServicesOnTheSameDay() {
-        // 9:00 window ends 10:40, 10:50 arms 10:45: one window, no release/retake.
-        let h = nov29Harness(armed: true, wall: "2026-11-29T15:42:00Z")
-        let w = h.engine.serviceWindow()
+    func testDisarmsBetweenServicesOnceDismissalIsReached() {
+        // 9:00 ended at DISMISSAL: off until 10:50 arms at 10:45.
+        let h = nov29Harness(armed: true, wall: "2026-11-29T15:10:00Z")
+        XCTAssertTrue(h.engine.serviceWindow().open)  // 9:00 not ended yet
+        h.engine.endedRank = 0
+        var w = h.engine.serviceWindow()
+        XCTAssertFalse(w.open)
+        XCTAssertEqual(w.nextChange, iso("2026-11-29T15:45:00Z"))
+        h.clock.wall = iso("2026-11-29T15:45:00Z")
+        w = h.engine.serviceWindow()
         XCTAssertTrue(w.open)
         XCTAssertEqual(w.nextChange, iso("2026-11-29T17:30:00Z"))
     }

@@ -170,7 +170,7 @@ final class EngineTests: XCTestCase {
     }
 
     func testTakeOverFlagTakesControl() {
-        let h = Harness(settings: SyncSettings(debounceSeconds: 1.0, takeOver: true, planRefreshSeconds: 0))
+        let h = Harness(settings: SyncSettings(debounceSeconds: 1.0, takeOver: true, planRefreshSeconds: 0, serviceEndItem: ""))
         h.pcoFake.place("s1")
         h.pcoFake.controller = "555"
         let d = h.fire("Goodness Of God")
@@ -255,7 +255,7 @@ final class EngineTests: XCTestCase {
     }
 
     func testPlaylistFilter() {
-        let h = Harness(settings: SyncSettings(debounceSeconds: 1.0, planRefreshSeconds: 0, playlistNameContains: "Oct 25"))
+        let h = Harness(settings: SyncSettings(debounceSeconds: 1.0, planRefreshSeconds: 0, playlistNameContains: "Oct 25", serviceEndItem: ""))
         let d = h.fire("Countdown")
         XCTAssertEqual(d.action, "skip")
         XCTAssertTrue(d.reason.contains("doesn't contain"))
@@ -318,7 +318,7 @@ final class EngineTests: XCTestCase {
     }
 
     func testPlanRefreshPicksUpEdits() {
-        let h = Harness(settings: SyncSettings(debounceSeconds: 1.0, planRefreshSeconds: 60))
+        let h = Harness(settings: SyncSettings(debounceSeconds: 1.0, planRefreshSeconds: 60, serviceEndItem: ""))
         h.pcoFake.items.append(FakeItem("s9", "Benediction"))
         h.ppFake.playlist.append(FakePPEntry("Benediction"))
         h.clock.advance(61)

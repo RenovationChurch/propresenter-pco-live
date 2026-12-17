@@ -64,3 +64,41 @@ final class MappingRuleTests: XCTestCase {
         XCTAssertFalse(m.isIgnored("Holy Forever"))
     }
 }
+
+final class PlanMatchTests: XCTestCase {
+    let items = [
+        PlanItem(id: "a", title: "Way Maker", itemType: "song", sequence: 1),
+        PlanItem(id: "b", title: "HOST CLOSING - Jon", itemType: "item", sequence: 2),
+        PlanItem(id: "c", title: "Way Maker", itemType: "song", sequence: 3),
+    ]
+
+    func testPickAppliesToItsPlanOnly() {
+        let s = MatchSettings(aliases: ["Closing": "Way Maker"], planMatches: [PlanMatch(planId: "p1", name: "Closing", itemId: "b")])
+        let mine = Matcher(items, s, planId: "p1").match(PPRef(uuid: "", name: "Closing", index: nil))
+        XCTAssertEqual(mine.item?.id, "b")  // beats the rule
+        XCTAssertEqual(mine.method, "plan")
+        let other = Matcher(items, s, planId: "p2").match(PPRef(uuid: "", name: "Closing", index: nil))
+        XCTAssertEqual(other.method, "rule")
+    }
+
+    func testPickChoosesTheExactCopyOfARepeatedSong() {
+        let s = MatchSettings(planMatches: [PlanMatch(planId: "p1", name: "Way Maker", itemId: "c")])
+        let r = Matcher(items, s, planId: "p1").match(PPRef(uuid: "", name: "Way Maker", index: nil))
+        XCTAssertEqual(r.item?.id, "c")
+        XCTAssertTrue(r.alternatives.isEmpty)
+    }
+
+    func testPickCanSayNeverMove() {
+        let s = MatchSettings(planMatches: [PlanMatch(planId: "p1", name: "Way Maker", itemId: "")])
+        let m = Matcher(items, s, planId: "p1")
+        XCTAssertNil(m.match(PPRef(uuid: "", name: "Way Maker", index: nil)).item)
+        let pl = [PPPlaylistItem(uuid: "u1", name: "Way Maker", index: 0, type: "presentation", isPCO: false, isHidden: false)]
+        XCTAssertNil(m.match(PPRef(uuid: "u1", name: "Way Maker", index: 0), pl).item)
+    }
+
+    func testPickForAnItemNoLongerInThePlanIsIgnored() {
+        let s = MatchSettings(planMatches: [PlanMatch(planId: "p1", name: "Closing", itemId: "gone")])
+        let r = Matcher(items, s, planId: "p1").match(PPRef(uuid: "", name: "Closing", index: nil))
+        XCTAssertEqual(r.item?.id, "b")  // normal matching
+    }
+}

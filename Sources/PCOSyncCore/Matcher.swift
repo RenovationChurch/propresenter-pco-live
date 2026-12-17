@@ -1,6 +1,9 @@
 // Map the active ProPresenter playlist item to a PCO plan item.
 //
 // Order of checks for an active ProPresenter item:
+//   0. Picks for this plan only (`planMatches`, from the Mapping tab): this
+//      ProPresenter name -> this exact plan item (or never move), for one plan.
+//      They win over everything below and are never saved as rules.
 //   1. Ignore list -> never matched (pre-service loop, announcements, backups...).
 //   2. Header items are never targets. ProPresenter can't "fire" a header, and
 //      LIVE has nothing to record for one.
@@ -188,11 +191,29 @@ public struct MatchSettings: Codable, Equatable {
     public var ignore: [String] = []
     public var aliases: [String: String] = [:]
     public var positionalFallback = true
+    /// One-off picks that apply to one plan only.
+    public var planMatches: [PlanMatch] = []
 
-    public init(ignore: [String] = [], aliases: [String: String] = [:], positionalFallback: Bool = true) {
+    public init(ignore: [String] = [], aliases: [String: String] = [:], positionalFallback: Bool = true,
+                planMatches: [PlanMatch] = []) {
         self.ignore = ignore
         self.aliases = aliases
         self.positionalFallback = positionalFallback
+        self.planMatches = planMatches
+    }
+}
+
+/// "In this plan, ProPresenter's `name` is plan item `itemId`." An empty
+/// itemId means never move LIVE for that name in this plan.
+public struct PlanMatch: Codable, Equatable {
+    public var planId: String
+    public var name: String
+    public var itemId: String
+
+    public init(planId: String, name: String, itemId: String) {
+        self.planId = planId
+        self.name = name
+        self.itemId = itemId
     }
 }
 
@@ -231,14 +252,20 @@ public final class Matcher {
     private var aliases: [String: String] = [:]
     private var wildcardRules: [(NSRegularExpression, String)] = []
     private var ignoreWildcards: [NSRegularExpression] = []
+    /// This plan's one-off picks: normalized ProPresenter name -> item id ("" = never move).
+    private var planPicks: [String: String] = [:]
     private var cache: (playlist: [PPPlaylistItem], alignment: Alignment)?
     /// Ignore patterns that failed to compile, for the UI to report.
     public private(set) var badPatterns: [String] = []
 
-    public init(_ planItems: [PlanItem], _ settings: MatchSettings = MatchSettings()) {
+    public init(_ planItems: [PlanItem], _ settings: MatchSettings = MatchSettings(), planId: String? = nil) {
         self.settings = settings
         items = planItems.enumerated().sorted { ($0.element.sequence, $0.offset) < ($1.element.sequence, $1.offset) }.map(\.element)
         targets = items.filter { !$0.isHeader }
+        let targetIds = Set(targets.map(\.id))
+        for m in settings.planMatches where m.planId == planId && (m.itemId.isEmpty || targetIds.contains(m.itemId)) {
+            planPicks[normalize(m.name)] = m.itemId
+        }
         for item in targets {
             let base = titleBase(item.title)
             let lines = item.description.split(whereSeparator: \.isNewline).map(String.init)
@@ -284,7 +311,13 @@ public final class Matcher {
         return wildcardRules.first { $0.0.firstMatch(in: c, range: range) != nil }?.1
     }
 
+    /// The plan item picked for this name in this plan ("" = never move).
+    public func planPick(_ name: String) -> String? {
+        planPicks[normalize(name)]
+    }
+
     public func isIgnored(_ name: String) -> Bool {
+        if let pick = planPick(name) { return pick.isEmpty }
         if ignoreExact.contains(normalize(name)) { return true }
         let c = normalize(stripNoise(name))
         if ignoreWildcards.contains(where: { $0.firstMatch(in: c, range: NSRange(c.startIndex..., in: c)) != nil }) { return true }
@@ -296,6 +329,9 @@ public final class Matcher {
 
     func score(_ rawName: String, _ item: PlanItem) -> Score? {
         guard let k = keys[item.id] else { return nil }
+        if let pick = planPick(rawName) {
+            return pick == item.id ? Score(value: 1.0, method: "plan", why: "picked for this plan") : nil
+        }
         if let rule = ruleTarget(rawName) {
             return rule == k.full || rule == k.base ? Score(value: 1.0, method: "rule", why: "mapping rule") : nil
         }
@@ -348,6 +384,9 @@ public final class Matcher {
 
     public func match(_ active: PPRef, _ playlist: [PPPlaylistItem]? = nil) -> MatchResult {
         let name = active.name
+        if planPick(name) == "" {
+            return MatchResult(item: nil, method: "plan", reason: "set to never move LIVE in this plan")
+        }
         if isIgnored(name) {
             return MatchResult(item: nil, method: "ignored", reason: "'\(name)' is on the ignore list")
         }
@@ -397,7 +436,7 @@ public final class Matcher {
             for (j, t) in targets.enumerated() { scores[i][j] = score(playlist[e].name, t) }
         }
         // Entries a rule maps: only ever their rule's item, wherever it is.
-        let ruled = Set(entries.indices.filter { ruleTarget(playlist[entries[$0]].name) != nil })
+        let ruled = Set(entries.indices.filter { planPick(playlist[entries[$0]].name) != nil || ruleTarget(playlist[entries[$0]].name) != nil })
         // PCO-linked entries line up by position when the counts agree.
         if settings.positionalFallback {
             let linked = entries.indices.filter { playlist[entries[$0]].isPCO }
@@ -460,7 +499,7 @@ public final class Matcher {
             let s = scores[r][c]!
             let t = targets[c]
             // Identical items nobody else claimed: the engine chooses by LIVE.
-            let twins = targets.indices.filter { $0 != c && !assigned.contains($0) && keys[targets[$0].id]!.full == keys[t.id]!.full }
+            let twins = s.method == "plan" ? [] : targets.indices.filter { $0 != c && !assigned.contains($0) && keys[targets[$0].id]!.full == keys[t.id]!.full }
                 .map { targets[$0] }
             out.byEntry[entries[r]] = MatchResult(item: t, method: s.method, reason: s.why, score: s.value,
                                                   alternatives: twins, warning: s.warning)

@@ -63,6 +63,7 @@ final class ServiceAndWebTests: XCTestCase {
         cfg.pco.serviceTypeId = ST
         if let p = plan { cfg.pco.plan = p }
         cfg.sync.debounceSeconds = 0
+        cfg.sync.serviceEndItem = ""  // the fake plan has no DISMISSAL; don't end at its last item
         cfg.propresenter.pollInterval = 0.1
         try store.save(cfg)
     }
@@ -277,6 +278,39 @@ final class ServiceAndWebTests: XCTestCase {
             return world.pco.current()?.1?.title == "Sermon"
         }
         XCTAssertEqual(service.mode, .armed)  // no restart
+    }
+
+    func testPlanOnlyPickAppliesWithoutARule() throws {
+        try configure()
+        service.start(mode: .armed)
+        waitFor("running") { service.state == .running }
+        world.lock.lock(); world.pp.fire("Doxology"); world.lock.unlock()
+        waitFor("LIVE on Doxology") {
+            world.lock.lock(); defer { world.lock.unlock() }
+            return world.pco.current()?.1?.title == "Doxology"
+        }
+        let (st, r) = call(req("POST", "/api/mapping/rule", ["once": true, "planId": PLAN, "name": "Doxology", "itemId": "i3", "title": "Sermon"]))
+        XCTAssertEqual(st, 200, "\(r)")
+        waitFor("LIVE moved by the plan-only pick") {
+            world.lock.lock(); defer { world.lock.unlock() }
+            return world.pco.current()?.1?.title == "Sermon"
+        }
+        XCTAssertTrue(store.config.match.aliases.isEmpty)  // no rule saved
+        XCTAssertEqual(store.config.match.planMatches, [PlanMatch(planId: PLAN, name: "Doxology", itemId: "i3")])
+        // Removing it.
+        XCTAssertEqual(call(req("POST", "/api/mapping/rule", ["once": true, "remove": true, "planId": PLAN, "name": "Doxology"])).0, 200)
+        XCTAssertTrue(store.config.match.planMatches.isEmpty)
+    }
+
+    func testPlanOnlyPicksKeepTheLastFewPlans() throws {
+        try configure()
+        for n in 1...7 {
+            _ = call(req("POST", "/api/mapping/rule", ["once": true, "planId": "p\(n)", "name": "Closing", "itemId": "x"]))
+        }
+        XCTAssertEqual(Set(store.config.match.planMatches.map(\.planId)), ["p3", "p4", "p5", "p6", "p7"])
+        // Saving a rule for the name replaces the one-off picks.
+        _ = call(req("POST", "/api/mapping/rule", ["pattern": "Closing", "target": "HOST CLOSING"]))
+        XCTAssertTrue(store.config.match.planMatches.isEmpty)
     }
 
     func testSettingsSaveKeepsMappingRules() throws {

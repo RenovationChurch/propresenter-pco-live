@@ -309,10 +309,17 @@ public final class SyncService {
                         log.warning("Auto-arm: a service time is on; ARMING plan \(e.planId)" + (w.nextChange.map { " until \(isoString($0))" } ?? ""))
                         addEvent("arm", "Service time coming up: armed automatically")
                     } else {
-                        log.info(e.allServicesEnded ? "Auto-arm: the last service is over; disarming and giving LIVE control back"
-                                                    : "Auto-arm: service times are over; disarming and giving LIVE control back")
+                        let next = w.nextChange.map { " until \(isoString($0))" } ?? ""
+                        if e.allServicesEnded {
+                            log.info("Auto-arm: the last service is over; disarming and giving LIVE control back")
+                        } else if let r = e.endedRank {
+                            log.info("Auto-arm: service \(r + 1) is over; disarming and giving LIVE control back\(next)")
+                        } else {
+                            log.info("Auto-arm: service times are over; disarming and giving LIVE control back\(next)")
+                        }
                         e.release()
-                        addEvent("disarm", "Service times over: back to dry-run, LIVE control released")
+                        addEvent("disarm", w.nextChange == nil ? "Services over: back to dry-run, LIVE control released"
+                                                               : "Service over: dry-run and LIVE control released until the next one")
                     }
                     carry = (e.planId, e.paused, e.selectedPt, e.endedRank)
                     lastCue = e.cue

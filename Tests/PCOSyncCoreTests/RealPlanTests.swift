@@ -461,6 +461,23 @@ final class ServiceEndTests: XCTestCase {
         XCTAssertEqual(h.pcoFake.writes.count, 1)
     }
 
+    func testLastItemEndsTheServiceWhenNoItemHasTheName() {
+        let h = dismissalHarness(wall: "2026-10-25T14:15:00Z", endItem: "CLOSING PRAYER")
+        XCTAssertEqual(h.engine.endItemIds, ["dismiss"])  // the plan's last item
+        h.pcoFake.place("jtg2", "pt9")
+        h.pcoFake.controller = ME
+        XCTAssertEqual(h.fireAt(dismissal).action, "moved")
+        XCTAssertEqual(h.engine.endedRank, 0)
+        XCTAssertEqual(h.livePt, "pt1050")
+    }
+
+    func testSeveralEndItemNames() {
+        let h = dismissalHarness(wall: "2026-10-25T14:15:00Z", endItem: "CLOSING PRAYER, dismissal")
+        XCTAssertEqual(h.engine.endItemIds, ["dismiss"])
+        let jtg = dismissalHarness(wall: "2026-10-25T14:15:00Z", endItem: "Just That Good")
+        XCTAssertEqual(jtg.engine.endItemIds.count, 2)  // both copies of the song
+    }
+
     func testDryRunSaysItWouldEndTheService() {
         let h = dismissalHarness(armed: false, wall: "2026-10-25T14:15:00Z")
         h.pcoFake.place("jtg2", "pt9")

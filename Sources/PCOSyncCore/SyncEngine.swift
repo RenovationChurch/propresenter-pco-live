@@ -28,13 +28,15 @@
 // `serviceWindowMinutes` after it starts, so rehearsals and run-throughs never
 // record times.
 //
-// End of service: once LIVE reaches the plan item named `serviceEndItem`
-// ("DISMISSAL") during a service, that service is over. Armed, LIVE is then
-// stepped straight past it, out of that service, so the end item records no
-// time and PCO shows when the service actually ended (otherwise DISMISSAL ran
-// until the next service started). Later cues go to the next service once its
-// lead time has started, and are ignored before that. After the last service
-// ends nothing moves, and auto-arm disarms.
+// End of service: once LIVE reaches the end item during a service, that
+// service is over. The end item is the plan item named in `serviceEndItem`
+// ("DISMISSAL"; several names may be given, comma-separated), or the plan's
+// last item if none has those names. Armed, LIVE is then stepped straight past
+// it, out of that service, so the end item records no time and PCO shows when
+// the service actually ended. Auto-arm then gives LIVE control back and goes
+// to dry-run until the next service's auto-arm time, just like before the
+// first service. Later cues go to the next service once its lead time has
+// started, and are ignored before that.
 //
 // Starting up: whatever ProPresenter already shows when an engine starts
 // (app launch, auto-arm, a new plan) may be left over from a run-through. It
@@ -183,6 +185,8 @@ public final class SyncEngine {
     var slotIndex: [SlotKey: Int] = [:]
     var ptRank: [String?: Int] = [:]
     var itemsById: [String: PlanItem] = [:]
+    /// Plan items that end a service (see "End of service").
+    public private(set) var endItemIds: Set<String> = []
     var lastPtRank = 0
 
     // state
@@ -241,7 +245,7 @@ public final class SyncEngine {
         let changed = newItems != items || loadedAt == 0
         items = newItems
         planTimes = times.enumerated().sorted { ($0.element.startsAt ?? "", $0.offset) < ($1.element.startsAt ?? "", $1.offset) }.map(\.element)
-        matcher = Matcher(items, matchSettings)
+        matcher = Matcher(items, matchSettings, planId: planId)
         for bad in matcher.badPatterns { log?.warning("Ignoring invalid ignore pattern \(bad)") }
         itemsById = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let ptIds: [String?] = planTimes.isEmpty ? [nil] : planTimes.map { $0.id }
@@ -257,8 +261,16 @@ public final class SyncEngine {
         if me == nil { me = pco.meId() }
         loadedAt = clock()
         playlistCache.removeAll()
-        if changed && !settings.serviceEndItem.isEmpty && !items.contains(where: isEndItem) {
-            log?.warning("No '\(settings.serviceEndItem)' item in plan \(plan): services end by the clock only")
+        let names = endItemNames
+        let byName = items.filter { !$0.isHeader && (names.contains(normalize($0.title)) || names.contains(normalize(titleBase($0.title)))) }
+        if !byName.isEmpty {
+            endItemIds = Set(byName.map(\.id))
+        } else if !names.isEmpty, let last = items.last(where: { !$0.isHeader }) {
+            endItemIds = [last.id]
+            if changed { log?.info("No '\(settings.serviceEndItem)' item in plan \(plan): services end at its last item, '\(last.title)'") }
+        } else {
+            endItemIds = []
+            if changed && !names.isEmpty { log?.warning("Plan \(plan) has no items: services end by the clock only") }
         }
         let msg = "Loaded plan \(plan): \(items.count) items (\(items.filter(\.isHeader).count) headers), \(planTimes.count) service time(s)"
         if changed { log?.info(msg) } else { log?.debug(msg) }
@@ -324,7 +336,7 @@ public final class SyncEngine {
     public func updateMatch(_ m: MatchSettings) {
         guard m != matchSettings else { return }
         matchSettings = m
-        matcher = Matcher(items, m)
+        matcher = Matcher(items, m, planId: planId)
         for bad in matcher.badPatterns { log?.warning("Ignoring invalid ignore pattern \(bad)") }
         forceRecheck()
     }
@@ -579,19 +591,23 @@ public final class SyncEngine {
 
     /// For auto-arm: whether a service time is on now (from
     /// `autoArmLeadMinutes` before it starts until `serviceWindowMinutes`
-    /// after), and when that next changes. Services less than
-    /// `sameDayGapHours` apart (9:00 and 10:50) count as one window, so it
-    /// stays armed in between instead of giving LIVE control back and taking
-    /// it again; the end item keeps the next service from starting early.
+    /// after, or until it reaches its end item), and when that next changes.
+    /// A service that has ended no longer counts, so auto-arm disarms between
+    /// services (9:00 and 10:50) and arms again before the next one. A service
+    /// that never reaches its end item stays on until its window runs out.
     /// Plans without service times are never "on". Ignores `onlyDuringServices`.
     public func serviceWindow() -> (open: Bool, nextChange: Date?) {
         if allServicesEnded { return (false, nil) }
         let lead = settings.autoArmLeadMinutes * 60, len = settings.serviceWindowMinutes * 60
-        let windows = planTimes.compactMap(\.start).sorted().map { ($0.addingTimeInterval(-lead), $0.addingTimeInterval(len)) }
+        let done = endedRank ?? -1
+        let windows = planTimes.enumerated().compactMap { n, pt -> (Date, Date)? in
+            guard n > done, let s = pt.start else { return nil }
+            return (s.addingTimeInterval(-lead), s.addingTimeInterval(len))
+        }.sorted { $0.0 < $1.0 }
         // Merge overlapping windows.
         var merged: [(Date, Date)] = []
         for w in windows {
-            if let last = merged.last, w.0 <= last.1.addingTimeInterval(Self.sameDayGapHours * 3600) {
+            if let last = merged.last, w.0 <= last.1 {
                 merged[merged.count - 1].1 = max(last.1, w.1)
             } else {
                 merged.append(w)
@@ -602,13 +618,15 @@ public final class SyncEngine {
         return (false, merged.first(where: { $0.0 > t })?.0)
     }
 
-    static let sameDayGapHours = 6.0
-
     // MARK: end of service
 
+    /// The end item names from the setting, normalized.
+    var endItemNames: Set<String> {
+        Set(settings.serviceEndItem.split(separator: ",").map { normalize(String($0)) }.filter { !$0.isEmpty })
+    }
+
     func isEndItem(_ item: PlanItem) -> Bool {
-        let want = normalize(settings.serviceEndItem)
-        return !want.isEmpty && !item.isHeader && (normalize(item.title) == want || normalize(titleBase(item.title)) == want)
+        endItemIds.contains(item.id)
     }
 
     /// The last service time has ended.

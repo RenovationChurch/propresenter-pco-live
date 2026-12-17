@@ -148,8 +148,14 @@ final class Nov29Tests: XCTestCase {
         for (i, id) in service {
             let d = h.fireAt(i)
             XCTAssertEqual(d.action, "moved", "9:00 \(d.describe())")
-            XCTAssertEqual(h.liveId, id)
-            XCTAssertEqual(h.livePt, "pt9")
+            if id == "dismiss" {
+                // Stepped straight past DISMISSAL to the 10:50 service start.
+                XCTAssertNil(h.liveId)
+                XCTAssertEqual(h.livePt, "pt1050")
+            } else {
+                XCTAssertEqual(h.liveId, id)
+                XCTAssertEqual(h.livePt, "pt9")
+            }
             h.clock.wall = h.clock.wall.addingTimeInterval(300)
         }
         XCTAssertEqual(h.engine.endedRank, 0)

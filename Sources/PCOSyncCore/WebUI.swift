@@ -219,7 +219,7 @@ code { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; background: va
         <label>A service starts this many minutes early<input type="number" id="f-lead" min="0"><span class="hint">Covers preroll and countdown.</span></label>
         <label>A service can run this many minutes<input type="number" id="f-window" min="30"><span class="hint">Counted from its start time.</span></label>
         <label>Auto-arm this many minutes before a service<input type="number" id="f-armlead" min="0"><span class="hint">Only used in Auto-arm mode.</span></label>
-        <label>A service ends at this PCO item<input type="text" id="f-enditem" spellcheck="false" placeholder="DISMISSAL"><span class="hint">When LIVE reaches it, that service is over: the next cue goes to the next service, and after the last one Auto-arm disarms. Case and punctuation ignored. Leave empty to end by the clock only.</span></label>
+        <label>A service ends at this PCO item<input type="text" id="f-enditem" spellcheck="false" placeholder="DISMISSAL"><span class="hint">When LIVE reaches it, that service is over and LIVE steps straight past it, so it records no time. The next cue goes to the next service, and after the last one Auto-arm disarms. Case and punctuation ignored. Leave empty to end by the clock only.</span></label>
       </div>
     </fieldset>
     <fieldset><legend>Matching</legend>

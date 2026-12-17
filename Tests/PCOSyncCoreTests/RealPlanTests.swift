@@ -356,12 +356,17 @@ final class ServiceEndTests: XCTestCase {
         let h = dismissalHarness(wall: "2026-10-25T14:15:00Z")  // 10:15, 9:00 wrapping up
         h.pcoFake.place("jtg2", "pt9")
         h.pcoFake.controller = ME
-        XCTAssertEqual(h.fireAt(dismissal).action, "moved")
-        XCTAssertEqual(h.liveId, "dismiss")
+        let end = h.fireAt(dismissal)
+        XCTAssertEqual(end.action, "moved", end.describe())
+        XCTAssertTrue(end.reason.contains("end the service"), end.reason)
+        // DISMISSAL gets no time: LIVE steps straight on to the 10:50 service start.
+        XCTAssertNil(h.liveId)
+        XCTAssertEqual(h.livePt, "pt1050")
+        XCTAssertEqual(h.pcoFake.writes.suffix(2).map(\.1).last, "/services/v2/service_types/\(ST)/plans/\(PLAN)/live/go_to_next_item")
         XCTAssertEqual(h.engine.endedRank, 0)
         XCTAssertFalse(h.engine.allServicesEnded)
 
-        // Run-through before the 10:50 preroll: LIVE stays on the 9:00 DISMISSAL.
+        // Run-through before the 10:50 preroll: LIVE waits at the 10:50 start.
         let writes = h.pcoFake.writes.count
         let d = h.fireAt(2)  // Just That Good
         XCTAssertEqual(d.action, "skip", d.describe())
@@ -378,10 +383,12 @@ final class ServiceEndTests: XCTestCase {
 
     func testLastDismissalEndsEverything() {
         let h = dismissalHarness(wall: "2026-10-25T16:05:00Z")
+        h.pcoFake.finishPastLast = true
         h.pcoFake.place("jtg2", "pt1050")
         h.pcoFake.controller = ME
         XCTAssertTrue(h.engine.serviceWindow().open)
         XCTAssertEqual(h.fireAt(dismissal).action, "moved")
+        XCTAssertNil(h.pcoFake.cursor)  // stepped past DISMISSAL: LIVE finished
         XCTAssertTrue(h.engine.allServicesEnded)
         let w = h.engine.serviceWindow()
         XCTAssertFalse(w.open)  // auto-arm disarms now, not 3 hours after 10:50
@@ -421,5 +428,45 @@ final class ServiceEndTests: XCTestCase {
         renamed.pcoFake.controller = ME
         XCTAssertEqual(renamed.fireAt(dismissal).action, "moved")
         XCTAssertEqual(renamed.engine.endedRank, 0)
+        XCTAssertEqual(renamed.livePt, "pt1050")
+        XCTAssertNil(renamed.liveId)
+    }
+
+    func testLastDismissalStaysPutIfPCODoesNotMovePastIt() {
+        let h = dismissalHarness(wall: "2026-10-25T16:05:00Z")  // finishPastLast off
+        h.pcoFake.place("jtg2", "pt1050")
+        h.pcoFake.controller = ME
+        XCTAssertEqual(h.fireAt(dismissal).action, "moved")
+        XCTAssertEqual(h.liveId, "dismiss")
+        XCTAssertTrue(h.engine.allServicesEnded)
+        // Tried once; later cues don't keep pressing next.
+        let writes = h.pcoFake.writes.count
+        XCTAssertEqual(h.fireAt(2).action, "skip")
+        XCTAssertEqual(h.pcoFake.writes.count, writes)
+    }
+
+    func testLeftOnDismissalIsSteppedPastOnTheNextCue() {
+        // Auto-arm swapped engines with LIVE still on the 9:00 DISMISSAL.
+        let h = dismissalHarness(wall: "2026-10-25T14:20:00Z")
+        h.engine.endedRank = 0
+        h.pcoFake.place("dismiss", "pt9")
+        h.pcoFake.controller = ME
+        h.ppFake.activeIndex = 1
+        _ = h.engine.tick(); h.clock.advance(1.5); _ = h.engine.tick()  // already up: waits
+        XCTAssertTrue(h.pcoFake.writes.isEmpty)
+        let d = h.fireAt(2)
+        XCTAssertEqual(d.action, "skip", d.describe())
+        XCTAssertEqual(h.livePt, "pt1050")
+        XCTAssertNil(h.liveId)
+        XCTAssertEqual(h.pcoFake.writes.count, 1)
+    }
+
+    func testDryRunSaysItWouldEndTheService() {
+        let h = dismissalHarness(armed: false, wall: "2026-10-25T14:15:00Z")
+        h.pcoFake.place("jtg2", "pt9")
+        let d = h.fireAt(dismissal)
+        XCTAssertEqual(d.action, "dry_run")
+        XCTAssertTrue(d.reason.contains("would then step past it"), d.reason)
+        XCTAssertTrue(h.pcoFake.writes.isEmpty)
     }
 }
